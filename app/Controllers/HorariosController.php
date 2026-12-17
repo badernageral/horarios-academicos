@@ -425,7 +425,7 @@ class HorariosController extends BaseController
         // Listas para os selects de filtro
         $cursosFiltro      = Curso::allAtivos();
         $turmasFiltro      = Turma::allComCurso();
-        $professoresFiltro = Professor::allAtivos();
+        $professoresFiltro = Professor::doSemestre((int)$geracao['semestre_id'], $geracaoId);
         $salasFiltro       = Sala::allAtivas();
 
         // Malha visual da grade (mesma estrutura usada pela exportação em PDF)
@@ -607,7 +607,7 @@ class HorariosController extends BaseController
         // Listas dos selects (sempre completas, mesmo com filtro aplicado)
         $cursosFiltro      = Curso::allAtivos();
         $turmasFiltro      = Turma::allComCurso();
-        $professoresFiltro = Professor::allAtivos();
+        $professoresFiltro = Professor::doSemestre((int)$geracao['semestre_id'], $geracaoId);
         $salasFiltro       = Sala::allAtivas();
 
         $config = require ROOT_PATH . '/config/app.php';

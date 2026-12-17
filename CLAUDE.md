@@ -123,6 +123,8 @@ Filosofia definida pelo usuário (jun/2026):
   DUPLICADOS — a 1ª ocorrência (menor id) mantém a cor, para não perder a referência visual de
   quem já conhece o professor pela cor — e prefere pares cuja cor PRIMÁRIA ainda esteja livre,
   já que é ela que pinta o bloco. Cor fora da paleta é preservada se for única no grupo.
+- Em atributos `on*="..."` o escopo inclui o `document`: `URL` sozinho vira `document.URL` (string)
+  e `new URL(...)` quebra com "URL is not a constructor". Usar `new window.URL(...)`.
 - Backup: item de menu `/backup` (`BackupController`). Exportar = `GET /backup/exportar`
   (`VACUUM INTO` → `.sqlite` em `backups/` + download). Importar = `POST /backup/importar`
   (upload `.sqlite`, valida `integrity_check`, salva `pre_import_*` e substitui o arquivo do
@@ -263,6 +265,8 @@ em massa, cópia de semestre).
   (`fora_periodo = 1`, rótulo "(fora do período)"): sem a opção, o dropdown mostraria "Sem
   professor" e salvar a tela clássica apagaria a atribuição e mexeria na grade. Inativar
   alguém não pode afetar semestre em andamento.
+- Os filtros de professor da grade (por turma e por sala) também usam `doSemestre(semestreId,
+  geracaoId)` — com a geração, entra ainda quem tem aula nela, para o filtro nunca esconder bloco.
 - Copiar semestre não leva atribuições de quem não leciona no destino (slots renumerados
   1..n); os horários copiados ficam com o professor antigo até alguém ser atribuído —
   `redistribuirEncontros` passa as aulas ao novo, mantendo dia/hora. `FeasibilityChecker`

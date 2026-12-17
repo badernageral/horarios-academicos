@@ -23,7 +23,7 @@ $th = function(string $col, string $label, string $extra = '') use ($sort, $dir,
   <div class="d-flex gap-2 align-items-center">
     <div class="form-check mb-0 me-1">
       <input class="form-check-input" type="checkbox" id="exibirInativos" <?= $comInativos ? 'checked' : '' ?>
-             onchange="const u = new URL(location.href);
+             onchange="const u = new window.URL(window.location.href); /* em on*=, URL sozinho é document.URL (string) */
                        this.checked ? u.searchParams.set('inativos', '1') : u.searchParams.delete('inativos');
                        location.href = u.toString();">
       <label class="form-check-label small" for="exibirInativos">

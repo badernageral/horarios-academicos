@@ -36,9 +36,13 @@ class Professor extends BaseModel
      * "ativo até" anterior) — marcado com `fora_periodo = 1`. Sem estes, o
      * dropdown mostraria "Sem professor" e salvar a tela apagaria a atribuição.
      */
-    public static function doSemestre(int $semestreId): array
+    public static function doSemestre(int $semestreId, ?int $geracaoId = null): array
     {
         $cond = self::condNoSemestre('p', 'sem');
+        // Com geração: inclui também quem tem aula nela (cópia de semestre deixa
+        // horários com o professor antigo até alguém ser atribuído).
+        $extra  = $geracaoId ? ' OR p.id IN (SELECT professor_id FROM horarios WHERE geracao_id = ?)' : '';
+        $params = $geracaoId ? [$semestreId, $semestreId, $geracaoId] : [$semestreId, $semestreId];
         return Database::fetchAll(
             "SELECT p.*, n.nome AS nda_nome,
                     CASE WHEN {$cond} THEN 0 ELSE 1 END AS fora_periodo
@@ -46,9 +50,9 @@ class Professor extends BaseModel
              JOIN semestres sem ON sem.id = ?
              LEFT JOIN ndas n ON n.id = p.nda_id
              WHERE {$cond}
-                OR p.id IN (SELECT professor_id FROM semestre_atribuicoes WHERE semestre_id = ?)
+                OR p.id IN (SELECT professor_id FROM semestre_atribuicoes WHERE semestre_id = ?){$extra}
              ORDER BY p.nome",
-            [$semestreId, $semestreId]
+            $params
         );
     }
 
