@@ -87,7 +87,8 @@ $th = function(string $col, string $label, string $extra = '') use ($sort, $dir,
         <?php foreach ($g['professores'] as $p):
           $conflito = $conflitantes[$p['id']] ?? null;
         ?>
-          <tr <?= $conflito ? 'class="table-warning"' : '' ?>>
+          <tr class="linha-editar<?= $conflito ? ' table-warning' : '' ?>"
+              data-href="<?= $base ?>/professores/<?= $p['id'] ?>/editar" title="Clique para editar">
             <td class="text-muted small"><?= $p['id'] ?></td>
             <?php
               // Mesma linguagem visual dos blocos da grade: fundo na cor
@@ -151,3 +152,25 @@ $th = function(string $col, string $label, string $extra = '') use ($sort, $dir,
   </div>
 </div>
 <?php endforeach; ?>
+
+<style>
+  tr.linha-editar { cursor: pointer; }
+</style>
+<script>
+// Clicar na linha abre a edição. Botões, links e formulários da linha (editar,
+// remover) seguem com o próprio comportamento; texto selecionado não navega,
+// para dar para copiar a matrícula. Ctrl/⌘ ou botão do meio abrem em nova aba.
+(function () {
+  function abrir(e) {
+    const tr = e.target.closest('tr.linha-editar');
+    if (!tr || e.target.closest('a, button, form, input, select, textarea, label')) return;
+    if (e.type === 'click' && e.button !== 0) return;
+    if (e.type === 'auxclick' && e.button !== 1) return;
+    if (String(window.getSelection() || '') !== '') return;
+    if (e.ctrlKey || e.metaKey || e.type === 'auxclick') window.open(tr.dataset.href, '_blank');
+    else window.location.href = tr.dataset.href;
+  }
+  document.addEventListener('click', abrir);
+  document.addEventListener('auxclick', abrir);
+})();
+</script>
