@@ -36,6 +36,8 @@ CREATE TABLE cursos (
     duracao_aula_minutos INTEGER NOT NULL DEFAULT 50,
     dias_semana          TEXT NOT NULL,
     cor                  TEXT NOT NULL DEFAULT '#3b82f6',
+    -- Progressão parcial: disciplinas podem ter turmas que também assistem
+    progressao_parcial   INTEGER NOT NULL DEFAULT 0,
     ativo                INTEGER NOT NULL DEFAULT 1,
     created_at           TEXT DEFAULT CURRENT_TIMESTAMP,
     updated_at           TEXT DEFAULT CURRENT_TIMESTAMP
@@ -87,6 +89,8 @@ CREATE TABLE professores (
     -- Último semestre em que leciona (fim de contrato). NULL = sem data de saída.
     ativo_ate_ano             INTEGER,
     ativo_ate_semestre        INTEGER,
+    -- 1 = dias de aula podem ser separados (o gerador não cobra a distância)
+    permite_lacunas           INTEGER NOT NULL DEFAULT 0,
     created_at                TEXT DEFAULT CURRENT_TIMESTAMP,
     updated_at                TEXT DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (nda_id) REFERENCES ndas(id) ON DELETE SET NULL
@@ -139,6 +143,7 @@ CREATE TABLE disponibilidade_turma (
     turma_id   INTEGER NOT NULL,
     dia_semana INTEGER NOT NULL,
     turno      TEXT    NOT NULL,
+    estado     INTEGER NOT NULL DEFAULT 1,  -- 1 = pode, 2 = evitar; ausência = bloqueado
     UNIQUE (turma_id, dia_semana, turno),
     FOREIGN KEY (turma_id) REFERENCES turmas(id) ON DELETE CASCADE
 );
@@ -159,11 +164,26 @@ CREATE TABLE disciplinas (
     cor                    TEXT NOT NULL DEFAULT '#6366f1',
     -- Vínculo opcional com um NDA (classificação; não é obrigatório como no professor)
     nda_id                 INTEGER,
+    -- Posição no dia da turma (regra dura): 0 qualquer, 1 primeira aula, 2 última aula
+    posicao_dia            INTEGER NOT NULL DEFAULT 0,
     ativo                  INTEGER NOT NULL DEFAULT 1,
     FOREIGN KEY (curso_id) REFERENCES cursos(id),
     FOREIGN KEY (turma_id) REFERENCES turmas(id),
     FOREIGN KEY (professor_id) REFERENCES professores(id) ON DELETE SET NULL,
     FOREIGN KEY (nda_id) REFERENCES ndas(id) ON DELETE SET NULL
+);
+
+-- Turmas que TAMBÉM assistem à disciplina (ex.: progressão parcial: alunos da
+-- 2ª série cursando Matemática I da 1ª). Regra dura do gerador: a aula ocupa
+-- também essas turmas.
+CREATE TABLE disciplina_turmas_extra (
+    disciplina_id INTEGER NOT NULL,
+    turma_id      INTEGER NOT NULL,
+    -- Quantos encontros semanais a turma assiste; NULL = todos
+    encontros     INTEGER,
+    PRIMARY KEY (disciplina_id, turma_id),
+    FOREIGN KEY (disciplina_id) REFERENCES disciplinas(id) ON DELETE CASCADE,
+    FOREIGN KEY (turma_id)      REFERENCES turmas(id)      ON DELETE CASCADE
 );
 CREATE INDEX idx_disc_turma ON disciplinas(turma_id);
 CREATE INDEX idx_disc_professor ON disciplinas(professor_id);
@@ -310,7 +330,12 @@ INSERT INTO configuracoes_soft (chave, nome, valor, descricao) VALUES
 ('horario_extremo',     'Evitar Horários Extremos',       2.0, 'Penalidade por horários muito cedo ou muito tarde'),
 ('balancear_professor', 'Balancear Carga do Professor',   4.0, 'Penalidade por desbalancear a carga diária do professor'),
 ('compactar_professor', 'Compactar Semana do Professor',  2500.0, 'Penalidade por agendar aula em dia distante dos dias em que o professor já leciona (agrupa a semana em dias consecutivos)'),
-('preferencia_dia2',    'Proximidade do 2º Dia do Professor', 2000.0, 'Penalidade por abrir o segundo dia de aula do professor longe do primeiro (evita seg+sex; prefere dias adjacentes)');
+('preferencia_dia2',    'Proximidade do 2º Dia do Professor', 2000.0, 'Penalidade por abrir o segundo dia de aula do professor longe do primeiro (evita seg+sex; prefere dias adjacentes)'),
+('turno_evitar_turma',  'Turno a Evitar da Turma',        500.0, 'Penalidade por AULA num turno marcado como "evitar" (amarelo) na turma: usa esse turno só no que não couber nos outros'),
+('atravessar_almoco',   'Aula Atravessando o Almoço',     6000.0, 'Penalidade por encontro que atravessa o intervalo entre dois turnos (almoço/jantar), em qualquer turma'),
+('progressao_meio',     'Vão de Progressão no Meio do Turno',  3000.0, 'Penalidade quando a aula de progressão parcial deixa, na turma vinculada, um vão ENTRE aulas da própria turma no mesmo turno'),
+('progressao_ponta',    'Vão de Progressão na Ponta do Turno',  800.0, 'Penalidade quando o vão fica no começo ou no fim do turno da turma vinculada (ideal: o turno inteiro sem aula própria)'),
+('progressao_fora_lacuna', 'Progressão Fora da Lacuna',     12000.0, 'Penalidade por encontro de progressão parcial fora do turno bloqueado (lacuna) da turma vinculada, quando ela tem um — ex.: 2ª série sem aula na quarta de manhã para cursar Matemática I');
 
 -- ── USUÁRIOS ──────────────────────────────────────────────────────
 CREATE TABLE usuarios (

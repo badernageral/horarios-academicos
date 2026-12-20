@@ -115,7 +115,12 @@
 
       <!-- Gerar / Regerar -->
       <form method="POST" action="<?= $base ?>/horarios/<?= $s['id'] ?>/gerar" class="d-inline"
-            onsubmit="return confirm('<?= $gerado ? 'Regerar horário? O atual será substituído.' : 'Gerar horário agora?' ?>')">
+            <?php if ($gerado): ?>
+            data-confirmar-frase="<?= \App\Controllers\HorariosController::FRASE_REGERAR ?>"
+            data-confirmar-msg="Regerar substitui o horário de <?= $s['semestre'] ?>º/<?= $s['ano'] ?>, incluindo ajustes manuais, anotações e itens no limbo."
+            <?php else: ?>
+            onsubmit="return confirm('Gerar horário agora?')"
+            <?php endif; ?>>
         <button class="btn btn-sm <?= $gerado ? 'btn-danger' : 'btn-primary' ?>">
           <i class="bi bi-magic me-1"></i><?= $gerado ? 'Regerar' : 'Gerar Horário' ?>
         </button>

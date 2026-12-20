@@ -43,7 +43,7 @@ $meuId = Auth::id();
           <tr><td colspan="5" class="text-center text-muted py-4">Nenhum usuário cadastrado.</td></tr>
         <?php else: ?>
         <?php foreach ($usuarios as $u): ?>
-          <tr>
+          <tr data-href="<?= $base ?>/usuarios/<?= $u['id'] ?>/editar">
             <td class="text-muted small"><?= $u['id'] ?></td>
             <td class="fw-semibold">
               <?= htmlspecialchars($u['nome']) ?>

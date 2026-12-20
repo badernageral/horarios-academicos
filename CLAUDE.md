@@ -41,7 +41,8 @@ dropdowns ou quadro drag & drop) → Gerar → Grade.
 
 Fases: carregar → criar atividades (1 por encontro; encontros divididos entre slots de
 professores) → ordenação MCF (menos dias, maior duração, professor mais carregado) → greedy →
-busca local (swap de falhas) → `otimizar()` (hill climbing) → `garantirDoisDias()` → salvar.
+busca local (swap de falhas) → `otimizarTudo()` (`otimizar()` hill climbing alternado com
+`otimizarCompostos()`) → `garantirDoisDias()` → `puxarParaInicioDoTurno()` → salvar.
 
 - **Slots**: `slotsAula()` gera a MESMA malha da grade visual (passos de `duracao_aula_minutos`
   pulando intervalos). Encontros podem ATRAVESSAR intervalos (ex.: 6 aulas = 07:00–11:50 com
@@ -49,6 +50,91 @@ busca local (swap de falhas) → `otimizar()` (hill climbing) → `garantirDoisD
   horário** (rowspan sempre 1): cada linha repete disciplina, o horário daquela linha e o
   professor — decisão do usuário, para não sobrar vazio entre o nome e a faixa em blocos altos.
 - **Falhas** são gravadas no limbo (ver abaixo) e listadas no log da geração.
+- **Regra dura (dez/2026): o professor não dá duas disciplinas DIFERENTES na mesma turma no mesmo
+  dia** (`professorTemOutraDisciplinaNaTurma()`, checada em `gerarCandidatos()`, logo vale em
+  todas as fases). Dois encontros da MESMA disciplina no dia seguem só no soft S3. Consequência
+  conhecida: quem tem 3 disciplinas numa turma (ou 2 com uma delas em 2 encontros) precisa de 3+
+  dias — em 2027/1, Ana Paula (1º série), Kiahra (3º série) e Osvaldo (1º série). O arrastar e
+  soltar da grade NÃO checa esta regra.
+- **Posição no dia (dez/2026, regra dura)**: `disciplinas.posicao_dia` (migration 013; select no
+  cadastro, selo na listagem) — 0 qualquer, 1 **primeira** aula do dia da turma, 2 **última**
+  (caso real: Educação Física do médio por último). `violaPosicaoNoDia()` confere nos DOIS
+  sentidos (a própria e as já agendadas), então a ordem de agendamento não importa. "Última" =
+  nada da turma começa depois do fim dela naquele dia (pode ser 11:50 num dia sem tarde, ou fim da
+  tarde). O dia da Ed. Física fecha a tarde da turma — resolvido pelo despejo (abaixo). Drag &
+  drop não checa.
+- **`otimizarCompostos()`** (dez/2026, chamado por `otimizarTudo()`): o `otimizar()` move UMA aula por vez e fica preso em dois
+  casos reais do 2027/1 — turma sem folga (noturno com 1 disciplina por noite: cada aula só tem um
+  lugar, reordenar exige TROCAR duas aulas da turma, às vezes + ajustar outra aula do professor) e
+  professor com 2 aulas no dia isolado (mover uma só abre um 3º dia). Movimentos: troca de dia entre
+  duas aulas da mesma turma (+ ajuste: mover um dia inteiro de um dos professores) e mover o dia
+  inteiro de um professor. Custo comparado = `calcularScore(..., comDias: false)` de cada aula
+  afetada (ela fora da grade) **+ `custoDiasProfessor()`** (S7 medido no professor inteiro). Medir
+  S7 aula a aula NÃO serve: com 2 aulas no mesmo dia uma "vê" a outra e o dia nunca conta como
+  novo — foi o primeiro protótipo, e não resolvia nada. Simulação a seco: 0 professores com dias
+  não adjacentes nos dois semestres (antes: 3 em 2027/1, 2 em 2026/2), +95 min de janela de turma
+  em 2027/1, ~8 s por geração (o controller faz `set_time_limit(300)`).
+  Terceiro movimento, **`tentarReplanejarSemana()`**, só para quem está fora do alvo
+  (`professoresForaDoAlvo()`: 3+ dias ou dias separados sem a flag): tira TODAS as aulas do
+  professor e testa cada divisão entre dois dias seguidos (2^n × 4 pares, até 6 aulas), ficando
+  com a mais barata. Caso real: Rogério só chegava a 2 dias mexendo nas 5 aulas de uma vez. O
+  encaixe de várias aulas num dia (`colocarTodosNoDia()`) volta atrás quando o horário escolhido
+  para uma bloqueia a seguinte (orçamento de 300 tentativas) — antes um dia "não cabia" cabendo.
+  Se não houver divisão melhor, `tentarReplanejarComDespejo()` tira antes UMA aula de outro
+  professor numa turma dele (posição fixa primeiro) e a recoloca depois — caso real: a Ed. Física
+  "última aula" da 3º série fechava a sexta do Rogério. O replanejamento é o 1º passo de cada
+  rodada (antes das trocas, que fechavam a oportunidade), e `otimizarTudo()` alterna simples e
+  compostos por até 3 rodadas.
+- **"Também assistida por" (dez/2026, regra dura)**: tabela `disciplina_turmas_extra`
+  (migration 014; checkboxes no cadastro da disciplina, selo "+ 2º série" na listagem). Caso real:
+  progressão parcial do médio — quem reprovou em Matemática I/Física I vai para a 2ª série e
+  continua cursando-as na 1ª. A atividade leva `turmas_extra` e `turmasDa()` faz a aula ocupar a
+  agenda de TODAS (atribuir/remover/restaurar/custoAfetados/ocupação combinada), então nenhuma
+  aula da turma vinculada coincide e o vão aparece sozinho — a "lacuna" manual não é necessária
+  (preferência de professor + lacuna não garantia nada). `horarios` grava só a turma própria.
+  **Só N encontros** (migration 015, `encontros`; NULL = todos; seletor ao lado da turma marcada):
+  o vínculo vai nas N primeiras atividades da disciplina (`turmasExtraDoEncontro()`) — os
+  encontros são iguais, então o gerador segue escolhendo QUAL fica livre. Como `horarios` não diz
+  qual encontro leva o vínculo, o drag & drop (`progressaoPiora()`, em mover e trocar) conta os
+  encontros da disciplina sem aula da turma vinculada antes e depois e só recusa se cair abaixo
+  de N E piorar (grade anterior ao vínculo não trava o arrastar). O `FeasibilityChecker` soma
+  na turma vinculada só os N encontros.
+  **Só em curso com progressão parcial** (`cursos.progressao_parcial`, migration 016, checkbox no
+  cadastro do curso, selo na listagem): o campo só aparece na disciplina de curso com a flag e só
+  lista turmas do MESMO curso (o controller descarta o resto do POST). Gerador, viabilidade,
+  `progressaoPiora()` e o selo da listagem ignoram vínculos de curso sem a flag (JOIN em
+  `cursos`) — desligar a flag desativa o vínculo sem apagar o que foi marcado.
+  **Vão na turma vinculada (S10, `progressao_meio` 3000 / `progressao_ponta` 800, migration 017)**:
+  para quem NÃO está em progressão a aula é um buraco. Na turma vinculada a ocupação leva
+  `'extra' => true` (`entradaTurma()`), e `custoVaoProgressao()` cobra, por vão: turno da turma
+  inteiro sem aula própria = 0, vão na ponta do turno = ponta, entre aulas próprias = meio (delta
+  com−sem a aula, nos dois sentidos). `janela_turma` continua vendo o vão como ocupado. Simulação
+  2027/1 (vínculos reais): sem S10 a Mat I caía no meio da manhã da 2ª série; com os padrões os 3
+  vãos ficam em turno livre, mesmos professores com 3 dias, mas médio 22→30 aulas à tarde (para o
+  turno da 2ª ficar livre, a Mat I vai à tarde da 1ª). Pesos menores (1500/300, 3000/200) deixam o
+  vão na ponta e a tarde em 26–28. 2026/2 idêntico com e sem S10.
+  **Lacuna da turma vinculada = lugar da progressão** (`progressao_fora_lacuna` 12000, migration
+  018): se a turma vinculada tem turno bloqueado DENTRO do expediente do curso dela
+  (`lacunasDaTurma()`; o noturno do médio não conta), cada encontro de progressão fora dele paga
+  o peso. Caso real: 2ª série sem aula na quarta de manhã para cursar Mat I/Fís I. Calibrado:
+  3000/6000 deixavam a Física I na segunda à tarde; 12000 põe as duas na quarta de manhã, 1ª
+  série com a manhã cheia, nenhum professor sem a flag com dias separados.
+- **Falhas depois da otimização** (`reagendarFalhas()`, fase 4c): a busca local só rodava ANTES
+  de otimizar; com a lacuna de quarta + S10 o Projeto Integrador II ia para o limbo tendo 2
+  lugares livres no fim. Agora tenta de novo (candidato direto, depois `buscaLocal()`). Fora: `violaPosicaoNoDia` e
+  `turmaLiberada` olham só a turma própria. Simulação 2027/1 (Mat I + Fís I → 2ª série): 0
+  coincidências, mesmos dias de professor, 2ª série 8→16 aulas à tarde (38+6 > 30 da manhã).
+- **1º tempo vago (dez/2026)**: nada penalizava o turno da turma começar depois do 1º tempo
+  (`janela_turma` só conta buraco ENTRE aulas) e o S5 `horario_extremo` (distância do início ao
+  MEIO do período do curso) desempatava para o mais tarde — caso real: Projeto Integrador II do
+  noturno sempre 19:45 com 19:00 vago. Inverter o S5 ("começar cedo no turno") foi testado e
+  NÃO serve: muda o caminho do guloso inteiro (médio 20→26 aulas à tarde, mais professores com 3
+  dias; o valor do peso nem importa, só a direção). Solução: passe final
+  `puxarParaInicioDoTurno()` — a 1ª aula da turma no turno vai para mais cedo no MESMO dia se o
+  custo sem o S5 não piorar. Qualidade idêntica nos dois semestres, turnos vagos 11→7 / 11→9.
+- **"Permite lacunas"** (`professores.permite_lacunas`, migration 012, checkbox no cadastro, selo na
+  listagem): `distanciaDias()` conta qualquer distância entre dias como 1 — o professor continua
+  preferindo POUCOS dias, só não precisam ser seguidos. Fica fora de `professoresForaDoAlvo()`.
 
 ### Pesos soft (defaults no código; `configuracoes_soft` alimenta o formulário; POST sobrescreve)
 
@@ -78,7 +164,12 @@ Filosofia definida pelo usuário (jun/2026):
   grade, drag & drop). Excluído de exportações (`semLimbo()`) e da API stats; presente em
   `porGeracao()` (a grade precisa).
 - Cada geração SUBSTITUI a anterior (`DELETE FROM geracoes WHERE semestre_id`) — decisão do
-  usuário: Regerar = reset intencional. Não exibir "Geração #id" na UI (sem significado).
+  usuário: Regerar = reset intencional.
+  **Regerar exige digitar `REGERAR`** (`HorariosController::FRASE_REGERAR`, decisão do usuário):
+  padrão `<form data-confirmar-frase="..." data-confirmar-msg="o que se perde">` — janela única
+  em `app.js`, que envia `confirmacao`; `gerar()` confere de novo no servidor (só quando o semestre
+  já tem `horarios`; a 1ª geração segue com `confirm()` simples) ANTES de gravar pesos ou apagar.
+  Usar o mesmo padrão para outra ação que destrua trabalho. `POST /api/gerar` não tem a trava. Não exibir "Geração #id" na UI (sem significado).
 - Grade (`app/Views/horarios/grade.php`): **linhas de horário com altura fixa**
   (`tr.slot-row` 70px na tela / 44px no papel; `tr.intervalo-row` menor), para um bloco de N
   aulas ficar N vezes maior que um de 1 aula — sem isso a linha se ajusta ao conteúdo e um
@@ -123,6 +214,10 @@ Filosofia definida pelo usuário (jun/2026):
   DUPLICADOS — a 1ª ocorrência (menor id) mantém a cor, para não perder a referência visual de
   quem já conhece o professor pela cor — e prefere pares cuja cor PRIMÁRIA ainda esteja livre,
   já que é ela que pinta o bloco. Cor fora da paleta é preservada se for única no grupo.
+- **Linha clicável nos CRUDs**: `<tr data-href="URL de edição">` (a MESMA URL do botão de
+  editar) — handler único delegado em `assets/js/app.js`, cursor em `app.css`. Ignora cliques em
+  link/botão/form/input da linha e com texto selecionado; Ctrl/⌘ ou botão do meio = nova aba.
+  Listagem nova com botão de editar deve seguir o padrão; não criar handler por tela.
 - Em atributos `on*="..."` o escopo inclui o `document`: `URL` sozinho vira `document.URL` (string)
   e `new URL(...)` quebra com "URL is not a constructor". Usar `new window.URL(...)`.
 - Backup: item de menu `/backup` (`BackupController`). Exportar = `GET /backup/exportar`
@@ -168,17 +263,31 @@ O cadastro do professor NÃO tem mais faixas de hora: é uma grade de **3 turnos
 ## Lacunas da turma (ago/2026)
 
 Turmas também têm turnos bloqueados — ex.: "1A não tem aula na quarta à tarde". Mesma grade
-3 turnos × 5 dias do professor, mas com **dois estados** (pode / não pode).
+3 turnos × 5 dias do professor, com os **mesmos três estados** (pode / evitar / não pode; o
+"evitar" entrou em dez/2026, migration 011).
 
-- `disponibilidade_turma` guarda `(turma_id, dia_semana, turno)`. **Presença = pode ter aula;
-  AUSÊNCIA = bloqueado** — mesma convenção de `disponibilidade_professor`, para não haver duas
-  regras diferentes. Sem coluna de estado: só há dois casos.
+- `disponibilidade_turma` guarda `(turma_id, dia_semana, turno, estado)`. **Presença = pode ter
+  aula (`estado` 1 verde, 2 amarelo "evitar"); AUSÊNCIA = bloqueado** — mesma convenção de
+  `disponibilidade_professor`. Tudo que só pergunta "pode?" (grade, `FeasibilityChecker`,
+  `turmaLiberada()`) continua olhando só a presença: amarelo É liberado.
+- **"Evitar" (S8, `turno_evitar_turma` = 500 por AULA no turno amarelo)**: caso real = médio prefere
+  a manhã, mas a manhã (6 aulas × 5 = 30) não comporta 36–38 aulas/semana — a tarde é usada no que
+  sobrar, por isso é soft. Calibrado a seco: 1500+ já devolve lacunas de dias aos professores.
 - No gerador, `turmaLiberada()` é restrição DURA, checada antes da do professor (corta candidatos
   mais cedo). Uma aula que atravessa turnos exige todos eles liberados. `getDiasDisponiveis()`
   também intersecta os dias da turma, para a ordenação MCF refletir a restrição real.
 - Sem espaço nos turnos liberados, a disciplina vai para o **limbo** — decisão do usuário.
+- **Atravessar o almoço (S9, `atravessar_almoco` = 6000 por encontro, TODAS as turmas)**: encontro
+  que engloba um intervalo do curso contendo a fronteira entre dois turnos (almoço 11:50–13:30
+  contém 12:30; vale também para o jantar). Recreio dentro do turno não conta. Soft: sem
+  alternativa, atravessa. Sozinho já levou o médio de 48 para 30 aulas à tarde em 2027/1.
+- Simulação a seco 2027/1 (tarde do médio em amarelo, só em memória): médio 24 aulas à tarde
+  (mínimo possível 20), 0 encontros atravessando o almoço, 0 professores com dias separados.
+  Ressalva conhecida: `janela_turma` conta o almoço como janela (o total sobe sem buraco real).
 - `FeasibilityChecker` desconta as lacunas ao calcular a capacidade da turma
   (`capacidadeTurma()`) e avisa quando a turma não tem nenhum turno liberado.
+- A listagem `/turmas` mostra uma prévia só-leitura da grade (`.mini-turnos`, cores
+  `.disp-sim/.disp-nao`), carregada em UMA consulta (`Turma::turnosLiberadosTodas()`).
 - Migration `003_disponibilidade_turma.sql` libera os 15 turnos de toda turma existente
   (comportamento anterior). Turma nova ou importada também nasce liberada em tudo.
 

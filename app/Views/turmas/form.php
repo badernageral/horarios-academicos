@@ -41,19 +41,23 @@
       </div>
 
       <?php
-        // Lacunas da turma: mesma grade 3 turnos x 5 dias do professor, mas só
-        // com dois estados. Verde = pode ter aula; vermelho = bloqueado.
+        // Lacunas da turma: mesma grade 3 turnos x 5 dias do professor, com os
+        // mesmos três estados. Verde = pode; amarelo = evitar (o gerador usa só
+        // no que não couber nos verdes); vermelho = bloqueado.
         $diasSemana  = $config['dias_semana'] ?? [1=>'Segunda',2=>'Terça',3=>'Quarta',4=>'Quinta',5=>'Sexta'];
         $dispEstados = $config['disp_estados'] ?? [];
+        if (isset($dispEstados[2])) $dispEstados[2]['rotulo'] = 'Evitar';
         $turnos      = $turnos ?? [];
         $gradeDisp   = $gradeDisp ?? [];
       ?>
       <hr class="my-4">
       <div class="fw-semibold mb-2">Turnos com aula</div>
       <div class="mb-3 small text-muted">
-        Clique para bloquear os turnos em que esta turma NÃO tem aula
+        Clique para alternar o estado de cada turno
         (<span class="disp-legenda disp-sim"><i class="bi bi-check-lg"></i></span> pode &nbsp;
+        <span class="disp-legenda disp-talvez"><i class="bi bi-question-lg"></i></span> evitar &nbsp;
         <span class="disp-legenda disp-nao"><i class="bi bi-x-lg"></i></span> não pode).
+        "Evitar" só recebe as aulas que não couberem nos turnos verdes.
         Disciplina que não couber nos turnos liberados vai para o limbo.
       </div>
 
@@ -108,11 +112,10 @@
 </div>
 
 <script>
-// Lacunas da turma: só dois estados (pode / não pode), sem a interrogação
-// que existe na disponibilidade do professor.
+// Lacunas da turma: pode → evitar → não pode (mesmo ciclo do professor).
 (function() {
   const ESTADOS = <?= json_encode($dispEstados) ?>;
-  const CICLO   = [1, 0];
+  const CICLO   = [1, 2, 0];
 
   document.querySelectorAll('.disp-cel').forEach(function(btn) {
     btn.addEventListener('click', function() {

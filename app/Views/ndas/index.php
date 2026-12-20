@@ -40,7 +40,7 @@ $th = function(string $col, string $label, string $extra = '') use ($sort, $dir)
           <tr><td colspan="5" class="text-center text-muted py-4">Nenhum NDA cadastrado.</td></tr>
         <?php else: ?>
         <?php foreach ($ndas as $n): ?>
-          <tr>
+          <tr data-href="<?= $base ?>/ndas/<?= $n['id'] ?>/editar">
             <td class="text-muted small"><?= $n['id'] ?></td>
             <td class="fw-semibold"><?= htmlspecialchars($n['nome']) ?></td>
             <td class="text-center">

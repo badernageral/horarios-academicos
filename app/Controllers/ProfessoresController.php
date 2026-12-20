@@ -131,6 +131,7 @@ class ProfessoresController extends BaseController
             'ativo'         => $this->post('ativo', 1),
             'ativo_ate_ano'      => $ateAno,
             'ativo_ate_semestre' => $ateSem,
+            'permite_lacunas'    => $this->post('permite_lacunas') ? 1 : 0,
             'cor'           => $cor,
             'cor_secundaria'=> $corSec,
         ];

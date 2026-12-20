@@ -87,8 +87,7 @@ $th = function(string $col, string $label, string $extra = '') use ($sort, $dir,
         <?php foreach ($g['professores'] as $p):
           $conflito = $conflitantes[$p['id']] ?? null;
         ?>
-          <tr class="linha-editar<?= $conflito ? ' table-warning' : '' ?>"
-              data-href="<?= $base ?>/professores/<?= $p['id'] ?>/editar" title="Clique para editar">
+          <tr <?= $conflito ? 'class="table-warning" ' : '' ?>data-href="<?= $base ?>/professores/<?= $p['id'] ?>/editar">
             <td class="text-muted small"><?= $p['id'] ?></td>
             <?php
               // Mesma linguagem visual dos blocos da grade: fundo na cor
@@ -130,6 +129,9 @@ $th = function(string $col, string $label, string $extra = '') use ($sort, $dir,
               <span class="badge <?= $p['ativo'] ? 'bg-success' : 'bg-secondary' ?>">
                 <?= $p['ativo'] ? 'Ativo' : 'Inativo' ?>
               </span>
+              <?php if (!empty($p['permite_lacunas'])): ?>
+              <div><span class="badge text-bg-light border mt-1" title="Dias de aula podem ser separados">permite lacunas</span></div>
+              <?php endif; ?>
               <?php if ($ate = \App\Models\Professor::rotuloAtivoAte($p)): ?>
               <div><span class="badge text-bg-light border mt-1" title="Último semestre em que leciona">até <?= $ate ?></span></div>
               <?php endif; ?>
@@ -152,25 +154,3 @@ $th = function(string $col, string $label, string $extra = '') use ($sort, $dir,
   </div>
 </div>
 <?php endforeach; ?>
-
-<style>
-  tr.linha-editar { cursor: pointer; }
-</style>
-<script>
-// Clicar na linha abre a edição. Botões, links e formulários da linha (editar,
-// remover) seguem com o próprio comportamento; texto selecionado não navega,
-// para dar para copiar a matrícula. Ctrl/⌘ ou botão do meio abrem em nova aba.
-(function () {
-  function abrir(e) {
-    const tr = e.target.closest('tr.linha-editar');
-    if (!tr || e.target.closest('a, button, form, input, select, textarea, label')) return;
-    if (e.type === 'click' && e.button !== 0) return;
-    if (e.type === 'auxclick' && e.button !== 1) return;
-    if (String(window.getSelection() || '') !== '') return;
-    if (e.ctrlKey || e.metaKey || e.type === 'auxclick') window.open(tr.dataset.href, '_blank');
-    else window.location.href = tr.dataset.href;
-  }
-  document.addEventListener('click', abrir);
-  document.addEventListener('auxclick', abrir);
-})();
-</script>

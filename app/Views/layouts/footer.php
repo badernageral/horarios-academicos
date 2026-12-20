@@ -48,6 +48,6 @@
 </div>
 
 <script src="<?= $base ?>/assets/vendor/bootstrap/bootstrap.bundle.min.js"></script>
-<script src="<?= $base ?>/assets/js/app.js"></script>
+<script src="<?= $base ?>/assets/js/app.js?v=<?= @filemtime(ROOT_PATH . '/assets/js/app.js') ?>"></script>
 </body>
 </html>

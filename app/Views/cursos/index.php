@@ -53,13 +53,18 @@ $th = function(string $col, string $label, string $extra = '') use ($sort, $dir)
             "SELECT COUNT(*) FROM intervalos_curso WHERE curso_id=?", [$c['id']]
           );
           ?>
-          <tr>
+          <tr data-href="<?= $base ?>/cursos/<?= $c['id'] ?>/editar">
             <td class="text-muted small"><?= $c['id'] ?></td>
             <td>
               <span class="color-dot" style="background:<?= htmlspecialchars($c['cor']) ?>;
                 width:20px;height:20px;border-radius:50%;display:inline-block;border:1px solid #ccc"></span>
             </td>
-            <td class="fw-semibold"><?= htmlspecialchars($c['nome']) ?></td>
+            <td class="fw-semibold">
+              <?= htmlspecialchars($c['nome']) ?>
+              <?php if (!empty($c['progressao_parcial'])): ?>
+              <span class="badge text-bg-light border ms-1 fw-normal" title="Disciplinas podem ter turmas que também assistem">progressão parcial</span>
+              <?php endif; ?>
+            </td>
             <td>
               <code><?= substr($c['turno_inicio'],0,5) ?> – <?= substr($c['turno_fim'],0,5) ?></code>
             </td>

@@ -11,7 +11,10 @@ class TurmasController extends BaseController
         [$sort, $dir] = $this->sortParams(['curso_nome', 'serie_periodo', 'ativo'], 'curso_nome');
         $turmas = Turma::allComCurso($sort, $dir);
         $flash  = $this->getFlash();
-        $this->render('turmas/index', compact('turmas', 'flash', 'sort', 'dir'));
+        // Prévia dos turnos com aula na própria listagem (sem abrir cada turma)
+        $turnos     = Turno::todos();
+        $liberados  = Turma::turnosLiberadosTodas();
+        $this->render('turmas/index', compact('turmas', 'flash', 'sort', 'dir', 'turnos', 'liberados'));
     }
 
     public function nova(): void
@@ -53,13 +56,15 @@ class TurmasController extends BaseController
             $this->flash('success', 'Turma cadastrada com sucesso!');
         }
 
-        // Lacunas: só os turnos marcados viram linha; bloqueado é a ausência.
+        // Lacunas: só os turnos liberados (pode ou evitar) viram linha;
+        // bloqueado é a ausência.
         $grade = $this->post('disp', []);
         $liberados = [];
         foreach ([1, 2, 3, 4, 5] as $dia) {
             foreach (array_keys(Turno::todos()) as $chave) {
-                if ((int)($grade[$dia][$chave] ?? 0) === 1) {
-                    $liberados[] = ['dia_semana' => $dia, 'turno' => $chave];
+                $estado = (int)($grade[$dia][$chave] ?? 0);
+                if ($estado === 1 || $estado === 2) {
+                    $liberados[] = ['dia_semana' => $dia, 'turno' => $chave, 'estado' => $estado];
                 }
             }
         }

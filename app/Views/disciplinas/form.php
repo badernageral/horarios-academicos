@@ -41,6 +41,7 @@ $voltar    = $voltar ?? '/disciplinas';
                 <option value="<?= $t['id'] ?>"
                         data-curso="<?= $t['curso_id'] ?>"
                         data-duracao="<?= (int)$t['duracao_aula_minutos'] ?>"
+                        data-progressao="<?= (int)($t['progressao_parcial'] ?? 0) ?>"
                         <?= ($disciplina['turma_id'] ?? '') == $t['id'] ? 'selected':'' ?>>
                   <?= htmlspecialchars($t['curso_nome'] . ' – ' . $t['serie_periodo']) ?>
                 </option>
@@ -99,6 +100,44 @@ $voltar    = $voltar ?? '/disciplinas';
                    class="form-control" min="1" max="10"
                    value="<?= (int)($disciplina['qtd_professores'] ?? 1) ?>" required>
             <div class="form-text">Quantos professores lecionam esta disciplina</div>
+          </div>
+
+          <div class="mb-3" id="blocoTurmasExtra">
+            <?php $extras = $turmasExtra ?? []; ?>
+            <label class="form-label">Também assistida por</label>
+            <div class="border rounded p-2" style="max-height:9rem;overflow:auto">
+              <?php foreach ($turmas as $t): if (!$t['ativo']) continue; ?>
+              <?php $marcada = array_key_exists((int)$t['id'], $extras); ?>
+              <div class="turma-extra" data-turma="<?= $t['id'] ?>" data-curso="<?= $t['curso_id'] ?>">
+                <div class="form-check mb-0">
+                  <input class="form-check-input" type="checkbox" name="turmas_extra[]"
+                         value="<?= $t['id'] ?>" id="tx<?= $t['id'] ?>" <?= $marcada ? 'checked' : '' ?>>
+                  <label class="form-check-label small" for="tx<?= $t['id'] ?>">
+                    <?= htmlspecialchars($t['curso_nome'] . ' – ' . $t['serie_periodo']) ?>
+                  </label>
+                </div>
+                <select name="turmas_extra_enc[<?= $t['id'] ?>]" class="form-select form-select-sm w-auto ms-4 mb-1 enc-extra<?= $marcada ? '' : ' d-none' ?>"
+                        data-atual="<?= $marcada ? (int)($extras[(int)$t['id']] ?? 0) : 0 ?>"
+                        title="Quantos encontros semanais esta turma assiste"></select>
+              </div>
+              <?php endforeach; ?>
+            </div>
+            <div class="form-text">Turmas com alunos que também cursam esta disciplina (ex.: progressão
+              parcial — 2ª série cursando Matemática I). Regra do gerador: nenhuma aula dessas
+              turmas coincide com esta — em todos os encontros ou só em quantos você escolher
+              (o gerador decide quais).</div>
+          </div>
+
+          <div class="mb-3">
+            <?php $pos = (int)($disciplina['posicao_dia'] ?? 0); ?>
+            <label class="form-label">Posição no dia</label>
+            <select name="posicao_dia" class="form-select">
+              <option value="0" <?= $pos === 0 ? 'selected' : '' ?>>Qualquer horário</option>
+              <option value="1" <?= $pos === 1 ? 'selected' : '' ?>>Sempre a primeira aula do dia</option>
+              <option value="2" <?= $pos === 2 ? 'selected' : '' ?>>Sempre a última aula do dia</option>
+            </select>
+            <div class="form-text">Regra do gerador: a turma não tem nenhuma aula antes (primeira) ou
+              depois (última) desta no mesmo dia. Ex.: Educação Física por último.</div>
           </div>
 
           <div class="mb-3">
@@ -190,5 +229,42 @@ document.getElementById('qtdEncontros').addEventListener('input', recalcularTota
 document.getElementById('qtdAulas').addEventListener('input', recalcularTotal);
 document.getElementById('qtdAulasEad').addEventListener('input', recalcularTotal);
 document.getElementById('turma_id').addEventListener('change', recalcularTotal);
+
+// "Também assistida por": só em curso com progressão parcial, e só com as
+// OUTRAS turmas do mesmo curso (as demais somem e são desmarcadas).
+function ocultarTurmaPropria() {
+  const opt     = document.querySelector('#turma_id option:checked');
+  const propria = opt ? opt.value : '';
+  const curso   = opt ? opt.dataset.curso : '';
+  const libera  = !!(opt && opt.dataset.progressao === '1');
+  document.getElementById('blocoTurmasExtra').classList.toggle('d-none', !libera);
+  document.querySelectorAll('.turma-extra').forEach(div => {
+    const fora = !libera || div.dataset.turma === propria || div.dataset.curso !== curso;
+    div.classList.toggle('d-none', fora);
+    if (fora) {
+      div.querySelector('input').checked = false;
+      div.querySelector('.enc-extra').classList.add('d-none');
+    }
+  });
+}
+document.getElementById('turma_id').addEventListener('change', ocultarTurmaPropria);
+ocultarTurmaPropria();
+
+// Quantos encontros a turma vinculada assiste: "todos" ou 1..(total-1).
+function montarEncontrosExtra() {
+  const total = parseInt(document.getElementById('qtdEncontros').value) || 1;
+  document.querySelectorAll('.enc-extra').forEach(sel => {
+    const atual = parseInt(sel.value || sel.dataset.atual) || 0;
+    sel.innerHTML = '';
+    sel.add(new Option('todos os encontros', '0'));
+    for (let n = 1; n < total; n++) sel.add(new Option(n + (n === 1 ? ' encontro' : ' encontros'), String(n)));
+    sel.value = (atual > 0 && atual < total) ? String(atual) : '0';
+  });
+}
+document.getElementById('qtdEncontros').addEventListener('input', montarEncontrosExtra);
+document.querySelectorAll('.turma-extra input[type=checkbox]').forEach(cb => cb.addEventListener('change', () => {
+  cb.closest('.turma-extra').querySelector('.enc-extra').classList.toggle('d-none', !cb.checked);
+}));
+montarEncontrosExtra();
 recalcularTotal();
 </script>

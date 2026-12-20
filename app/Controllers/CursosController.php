@@ -32,6 +32,7 @@ class CursosController extends BaseController
             'dias_semana'         => json_encode(array_values($diasSemana)),
             'cor'          => $this->post('cor', '#3b82f6'),
             'ativo'        => (int)$this->post('ativo', 1),
+            'progressao_parcial' => $this->post('progressao_parcial') ? 1 : 0,
         ];
 
         if ($id) {

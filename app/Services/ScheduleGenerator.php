@@ -61,6 +61,23 @@ class ScheduleGenerator
         // turno verde SEMPRE vença um amarelo na escolha de uma mesma aula.
         // Continua sendo soft: se não houver verde possível, o amarelo é usado.
         'turno_reserva'       => 50000.0,
+        // Turno "evitar" (amarelo) da TURMA, por aula: ex.: médio prefere a
+        // manhã, mas a manhã não comporta a carga semanal inteira — a tarde é
+        // usada no que sobrar. Calibrado a seco (ver CLAUDE.md).
+        'turno_evitar_turma'  => 500.0,
+        // Encontro que atravessa o intervalo entre dois turnos (almoço/jantar),
+        // em qualquer turma. Soft: sem alternativa, atravessa.
+        'atravessar_almoco'   => 6000.0,
+        // Progressão parcial: vão na turma vinculada (a aula da progressão é
+        // assistida só por parte dos alunos). Por encontro de progressão:
+        // turno da turma inteiro livre = 0, vão na ponta do turno = ponta,
+        // vão entre aulas da própria turma = meio. Calibrado a seco.
+        'progressao_meio'     => 3000.0,
+        'progressao_ponta'    => 800.0,
+        // Turma vinculada COM turno bloqueado (lacuna) no horário do curso: a
+        // progressão deve cair nele — ex.: 2ª série sem aula na quarta de manhã
+        // para fazer Matemática I/Física I. Por encontro fora da lacuna.
+        'progressao_fora_lacuna' => 12000.0,
     ];
 
     /** Quantidade de atividades por professor (para ordenação MCF) */
@@ -71,8 +88,10 @@ class ScheduleGenerator
 
     /** Faixas dos turnos em minutos: [chave] = ['inicio'=>int,'fim'=>int] */
     private array $turnos = [];
+    /** Cache de lacunasDaTurma(): [turma_id] = [dia][turno] = true */
+    private array $cacheLacunas = [];
 
-    /** Turnos liberados por turma: [turma_id][dia][turno] = true */
+    /** Turnos liberados por turma: [turma_id][dia][turno] = 1 (pode) | 2 (evitar) */
     private array $disponibilidadeTurma = [];
 
     private int $geracaoId;
@@ -124,11 +143,17 @@ class ScheduleGenerator
             $this->buscaLocal();
         }
 
-        // ── Fase 4: Otimização – move atividades para melhorar score ──
-        $this->otimizar();
+        // ── Fase 4: Otimização (simples + compostos, alternados) ────────
+        $this->otimizarTudo();
+
+        // ── Fase 4c: falhas de novo, na grade já otimizada ──────────
+        $this->reagendarFalhas();
 
         // ── Fase 5: Mínimo de 2 dias de aula por professor ─────────
         $this->garantirDoisDias();
+
+        // ── Fase 5b: não deixar vago o 1º tempo do turno da turma ──
+        $this->puxarParaInicioDoTurno();
 
         // ── Fase 6: Persistir resultado ────────────────────────────
         return $this->salvar($total);
@@ -178,9 +203,11 @@ class ScheduleGenerator
                 (int)$d['estado'] === 2 ? 2 : 1;
         }
 
-        // Lacunas da turma: turnos em que ela pode ter aula. Ausência = bloqueado.
+        // Lacunas da turma: turnos em que ela pode ter aula (1) ou deve evitar (2).
+        // Ausência = bloqueado.
         foreach (Database::fetchAll("SELECT * FROM disponibilidade_turma") as $d) {
-            $this->disponibilidadeTurma[(int)$d['turma_id']][(int)$d['dia_semana']][$d['turno']] = true;
+            $this->disponibilidadeTurma[(int)$d['turma_id']][(int)$d['dia_semana']][$d['turno']] =
+                (int)($d['estado'] ?? 1) === 2 ? 2 : 1;
         }
 
         // Salas
@@ -215,6 +242,21 @@ class ScheduleGenerator
             [$this->semestreId]
         );
 
+        // Turmas que também assistem a cada disciplina (progressão parcial):
+        // [disc][turma] = quantos encontros ela assiste (null = todos)
+        $extras = [];
+        // Só vale em curso com progressão parcial (cursos.progressao_parcial).
+        foreach (Database::fetchAll(
+            "SELECT x.disciplina_id, x.turma_id, x.encontros FROM disciplina_turmas_extra x
+             JOIN disciplinas dx ON dx.id = x.disciplina_id
+             JOIN cursos cx ON cx.id = dx.curso_id AND cx.progressao_parcial = 1"
+        ) as $x) {
+            $extras[(int)$x['disciplina_id']][(int)$x['turma_id']] =
+                $x['encontros'] === null ? null : (int)$x['encontros'];
+        }
+        // Nº do encontro dentro da disciplina, contando todos os slots de professor
+        $encontroDaDisc = [];
+
         foreach ($disciplinas as $disc) {
             $disc['dias_semana'] = json_decode($disc['dias_semana'], true);
             $duracao      = (int)$disc['qtd_aulas'] * (int)$disc['duracao_aula_minutos'];
@@ -240,6 +282,17 @@ class ScheduleGenerator
                     'duracao'         => $duracao,
                     'qtd_aulas'       => (int)$disc['qtd_aulas'],
                     'encontro_num'    => $n,
+                    // 0 qualquer · 1 primeira aula do dia · 2 última aula do dia
+                    'posicao_dia'     => (int)($disc['posicao_dia'] ?? 0),
+                    // Turmas que também assistem: a aula ocupa a agenda delas.
+                    // Com "só N encontros", vale para os N primeiros — os encontros
+                    // da disciplina são iguais, então o gerador continua livre para
+                    // escolher QUAL fica sem a turma vinculada.
+                    'turmas_extra'    => $this->turmasExtraDoEncontro(
+                        $extras[(int)$disc['id']] ?? [],
+                        (int)$disc['turma_id'],
+                        $encontroDaDisc[(int)$disc['id']] = ($encontroDaDisc[(int)$disc['id']] ?? 0) + 1
+                    ),
                 ];
             }
         }
@@ -277,7 +330,7 @@ class ScheduleGenerator
     // ──────────────────────────────────────────────────────────────
     // GERAÇÃO DE CANDIDATOS
     // ──────────────────────────────────────────────────────────────
-    private function gerarCandidatos(array $atividade): array
+    private function gerarCandidatos(array $atividade, ?int $soDia = null): array
     {
         $candidatos = [];
         $qtdAulas   = max(1, (int)($atividade['qtd_aulas'] ?? 1));
@@ -290,8 +343,14 @@ class ScheduleGenerator
         $salaIds = empty($salas) ? [null] : array_column($salas, 'id');
 
         foreach ($diasCurso as $dia) {
+            if ($soDia !== null && (int)$dia !== $soDia) continue;
             // Verificar disponibilidade do professor neste dia
             if (!$this->professorDisponivelDia($atividade['professor_id'], $dia)) continue;
+
+            // Regra dura: o professor não dá duas disciplinas DIFERENTES na
+            // mesma turma no mesmo dia (decisão do usuário, dez/2026). Dois
+            // encontros da MESMA disciplina no dia seguem só no soft S3.
+            if ($this->professorTemOutraDisciplinaNaTurma($atividade, $dia)) continue;
 
             // Slots de aula do curso neste dia (mesma malha da grade visual).
             // Slots consecutivos podem atravessar um intervalo: nesse caso o
@@ -304,7 +363,7 @@ class ScheduleGenerator
                 // Ocupação combinada: professor + turma + (sala se houver)
                 $ocupado = $this->getOcupadoCombinado(
                     $atividade['professor_id'],
-                    $atividade['turma_id'],
+                    $this->turmasDa($atividade),
                     $salaId,
                     $dia
                 );
@@ -318,6 +377,9 @@ class ScheduleGenerator
 
                     // 2. A turma tem aula nesse turno? (lacunas da turma)
                     if (!$this->turmaLiberada($atividade['turma_id'], $dia, $inicio, $fim)) continue;
+
+                    // 2b. Primeira/última aula do dia da turma (regra dura)
+                    if ($this->violaPosicaoNoDia($atividade, $dia, $inicio, $fim)) continue;
 
                     // 3. Dentro da disponibilidade do professor.
                     //    null = turno bloqueado (ou fora de qualquer turno).
@@ -383,7 +445,9 @@ class ScheduleGenerator
         $entry = ['inicio' => $slot['inicio'], 'fim' => $slot['fim']];
 
         $this->ocupacaoProfessor[$atividade['professor_id']][$slot['dia']][] = $entry;
-        $this->ocupacaoTurma[$atividade['turma_id']][$slot['dia']][]         = $entry;
+        foreach ($this->turmasDa($atividade) as $t) {
+            $this->ocupacaoTurma[$t][$slot['dia']][] = $this->entradaTurma($entry, $atividade, $t);
+        }
         if ($slot['sala_id'] !== null) {
             $this->ocupacaoSala[$slot['sala_id']][$slot['dia']][] = $entry;
         }
@@ -411,6 +475,35 @@ class ScheduleGenerator
         }
 
         $this->falhas = $aindaFalhas;
+    }
+
+    /**
+     * Nova tentativa para as falhas DEPOIS da otimização: a grade mudou e
+     * pode ter aberto lugar. Caso real (2027/1, manhã de quarta da 2ª série
+     * bloqueada + vão de progressão): Projeto Integrador II ia para o limbo
+     * com 2 lugares livres no fim — a busca local só rodava antes de otimizar.
+     */
+    private function reagendarFalhas(): void
+    {
+        if (empty($this->falhas)) return;
+        $antes  = count($this->falhas);
+        $restam = [];
+        foreach ($this->falhas as $falha) {
+            $cands = $this->gerarCandidatos($falha);
+            if ($cands) {
+                usort($cands, fn($a, $b) => $a['score'] <=> $b['score']);
+                $this->atribuir($falha, $cands[0]);
+            } else {
+                $restam[] = $falha;
+            }
+        }
+        $this->falhas = $restam;
+        if ($this->falhas) $this->buscaLocal();
+
+        if (count($this->falhas) < $antes) {
+            $this->log('Falhas reagendadas após a otimização: ' . ($antes - count($this->falhas)));
+            $this->otimizar();
+        }
     }
 
     /**
@@ -493,6 +586,483 @@ class ScheduleGenerator
     }
 
     /**
+     * Movimentos compostos, avaliados pelo custo conjunto dos envolvidos.
+     *
+     * O otimizar() move UMA aula por vez e só aceita se ela sozinha melhorar.
+     * Dois casos reais ficam presos nisso (2027/1):
+     *  - turma sem folga (ex.: noturno com uma disciplina por noite): cada aula
+     *    só tem um lugar livre, então reordenar as noites exige TROCAR duas
+     *    aulas da turma de dia — e às vezes ainda ajustar outra aula do
+     *    professor que mudou de dia (troca + ajuste);
+     *  - professor com duas aulas no dia isolado: mover só uma abre um 3º dia
+     *    (pior), então é preciso levar o DIA INTEIRO dele para outro dia.
+     *
+     * O custo comparado é a soma de calcularScore() de cada aula dos
+     * professores e turmas afetados, medida com a própria aula fora da grade
+     * (mesma régua do otimizar()). Nenhuma restrição dura é relaxada: toda
+     * posição nova sai de gerarCandidatos().
+     */
+    /**
+     * Hill climbing de uma aula por vez + movimentos compostos, alternados até
+     * nenhum dos dois melhorar (no máximo 3 rodadas). Rodar os compostos uma
+     * vez só não bastava: o passe simples seguinte mudava a grade e abria um
+     * composto que ninguém mais tentava (despejo da Ed. Física em 2027/1).
+     */
+    private function otimizarTudo(): void
+    {
+        $this->otimizar();
+        for ($rodada = 0; $rodada < 3; $rodada++) {
+            if (!$this->otimizarCompostos()) break;
+            $this->otimizar();
+        }
+    }
+
+    private function otimizarCompostos(int $maxPasses = 6): int
+    {
+        $melhorias = 0;
+        for ($pass = 0; $pass < $maxPasses; $pass++) {
+            $mudou = false;
+
+            // 1) Replanejar a semana inteira (só de quem está fora do alvo: 3+ dias
+            //    ou dias separados). Vem ANTES das trocas: elas mexem na grade
+            //    e fechavam a oportunidade (Rogério + Ed. Física, 2027/1).
+            foreach ($this->professoresForaDoAlvo() as $profId) {
+                if ($this->tentarReplanejarSemana($profId)
+                    || $this->tentarReplanejarComDespejo($profId)) {
+                    $mudou = true;
+                    $melhorias++;
+                }
+            }
+
+            // 2) Troca de dia entre duas aulas da mesma turma (+ ajuste)
+            $ags = array_values($this->agendados);
+            $n   = count($ags);
+            for ($i = 0; $i < $n; $i++) {
+                for ($k = $i + 1; $k < $n; $k++) {
+                    $a = $ags[$i];
+                    $b = $ags[$k];
+                    if ($a['atividade']['turma_id'] !== $b['atividade']['turma_id']) continue;
+                    if ($a['dia'] === $b['dia']) continue;
+                    if ($a['atividade']['disciplina_id'] === $b['atividade']['disciplina_id']
+                        && $a['atividade']['professor_id'] === $b['atividade']['professor_id']) continue;
+                    if ($this->tentarTroca($a, $b)) {
+                        $mudou = true;
+                        $melhorias++;
+                        $ags = array_values($this->agendados); // estado mudou
+                        $n   = count($ags);
+                    }
+                }
+            }
+
+            // 3) Dia inteiro do professor para outro dia
+            foreach ($this->gruposProfessorDia() as $grupo) {
+                if ($this->tentarMoverGrupo($grupo)) {
+                    $mudou = true;
+                    $melhorias++;
+                }
+            }
+
+            if (!$mudou) break;
+        }
+        if ($melhorias) $this->log("Movimentos compostos aplicados: {$melhorias}");
+        return $melhorias;
+    }
+
+    /** Professores com 3+ dias ou com dias não seguidos (sem "permite lacunas"). */
+    private function professoresForaDoAlvo(): array
+    {
+        $dias = [];
+        foreach ($this->agendados as $ag) {
+            $dias[$ag['atividade']['professor_id']][$ag['dia']] = true;
+        }
+        $out = [];
+        foreach ($dias as $profId => $ds) {
+            $ds = array_keys($ds);
+            sort($ds);
+            $n = count($ds);
+            $separados = $n >= 2 && (end($ds) - $ds[0] + 1) > $n
+                && empty($this->professores[$profId]['permite_lacunas']);
+            if ($n > 2 || $separados) $out[] = $profId;
+        }
+        return $out;
+    }
+
+    /** Agendados agrupados por professor+dia, com o estado atual. */
+    private function gruposProfessorDia(): array
+    {
+        $grupos = [];
+        foreach ($this->agendados as $ag) {
+            $grupos[$ag['atividade']['professor_id'] . '-' . $ag['dia']][] = $ag;
+        }
+        return array_values($grupos);
+    }
+
+    /** Fotografia do estado mutável, para desfazer uma tentativa. */
+    private function estado(): array
+    {
+        return [$this->ocupacaoProfessor, $this->ocupacaoTurma, $this->ocupacaoSala, $this->agendados];
+    }
+
+    private function restaurarEstado(array $e): void
+    {
+        [$this->ocupacaoProfessor, $this->ocupacaoTurma, $this->ocupacaoSala, $this->agendados] = $e;
+    }
+
+    /**
+     * Custo das aulas que envolvem os professores/turmas dados: soma do
+     * calcularScore() de cada uma com ela mesma fora da grade.
+     */
+    private function custoAfetados(array $profs, array $turmas): float
+    {
+        $total = 0.0;
+        // Tira cada aula da grade só pelo tempo de medir. Caminho rápido, sem
+        // removerAgendado()/restaurarAtribuicao(): esses comparam arrays
+        // inteiros e reindexam a lista, e aqui isso roda milhares de vezes.
+        foreach (array_keys($this->agendados) as $i) {
+            $ag = $this->agendados[$i];
+            $at = $ag['atividade'];
+            $tds = $this->turmasDa($at);
+            if (!in_array($at['professor_id'], $profs, true) && !array_intersect($tds, $turmas)) continue;
+
+            $entry = ['inicio' => $ag['inicio'], 'fim' => $ag['fim']];
+            $p = $at['professor_id']; $d = $ag['dia'];
+            $this->removerEntrada($this->ocupacaoProfessor[$p][$d], $entry);
+            foreach ($tds as $t) $this->removerEntrada($this->ocupacaoTurma[$t][$d], $entry);
+            unset($this->agendados[$i]);
+
+            $pref = $this->preferenciaProfessor($p, $d, $ag['inicio'], $ag['fim']) ?? 1;
+            $total += $this->calcularScore($at, $d, $ag['inicio'], $ag['fim'], $ag['sala_id'], $pref, false);
+
+            $this->ocupacaoProfessor[$p][$d][] = $entry;
+            foreach ($tds as $t) $this->ocupacaoTurma[$t][$d][] = $this->entradaTurma($entry, $at, $t);
+            $this->agendados[$i] = $ag;
+        }
+        foreach ($profs as $profId) {
+            $total += $this->custoDiasProfessor($profId);
+        }
+        return $total;
+    }
+
+    /**
+     * Distância entre dias que entra no custo do professor. Com "permite
+     * lacunas" (cadastro), seg+qua custa o mesmo que seg+ter: ele continua
+     * preferindo POUCOS dias, só não precisam ser seguidos.
+     */
+    private function distanciaDias(int $profId, int $dist): int
+    {
+        if ($dist > 1 && !empty($this->professores[$profId]['permite_lacunas'])) return 1;
+        return $dist;
+    }
+
+    /**
+     * Custo da semana de um professor, medido de uma vez (S7 em versão
+     * global). Medir aula a aula não serve aqui: com duas aulas no mesmo dia,
+     * uma "vê" a outra e o dia nunca conta como novo — mover o dia inteiro
+     * de seg para ter pareceria não mudar nada.
+     *   1 dia com 2+ aulas : compactar × 0.4 (empilhou tudo)
+     *   2º dia             : preferencia_dia2 × distância ao 1º
+     *   3º dia em diante   : compactar × distância ao dia mais próximo
+     */
+    private function custoDiasProfessor(int $profId): float
+    {
+        $dias = [];
+        $qtd  = 0;
+        foreach ($this->ocupacaoProfessor[$profId] ?? [] as $d => $ints) {
+            if (empty($ints)) continue;
+            $dias[] = (int)$d;
+            $qtd   += count($ints);
+        }
+        sort($dias);
+        $n = count($dias);
+        if ($n === 0) return 0.0;
+        if ($n === 1) return $qtd >= 2 ? $this->pesos['compactar_professor'] * 0.4 : 0.0;
+
+        // Núcleo = par de dias mais próximos; os demais pagam a distância ao
+        // dia mais próximo já contado.
+        $melhor = null;
+        for ($i = 0; $i + 1 < $n; $i++) {
+            $gap = $dias[$i + 1] - $dias[$i];
+            if ($melhor === null || $gap < $melhor[2]) $melhor = [$dias[$i], $dias[$i + 1], $gap];
+        }
+        $custo   = $this->pesos['preferencia_dia2'] * $this->distanciaDias($profId, $melhor[2]);
+        $contados = [$melhor[0], $melhor[1]];
+        $resto   = array_values(array_diff($dias, $contados));
+        while ($resto) {
+            $bestIdx = 0; $bestDist = PHP_INT_MAX;
+            foreach ($resto as $idx => $d) {
+                $dist = min(array_map(fn($c) => abs($c - $d), $contados));
+                if ($dist < $bestDist) { $bestDist = $dist; $bestIdx = $idx; }
+            }
+            $custo     += $this->pesos['compactar_professor'] * $this->distanciaDias($profId, $bestDist);
+            $contados[] = $resto[$bestIdx];
+            unset($resto[$bestIdx]);
+            $resto = array_values($resto);
+        }
+        return $custo;
+    }
+
+    /** Recoloca a atividade no melhor candidato do dia; false se não couber. */
+    private function colocarNoDia(array $atividade, int $dia): bool
+    {
+        $cands = $this->gerarCandidatos($atividade, $dia);
+        if (empty($cands)) return false;
+        usort($cands, fn($x, $y) => $x['score'] <=> $y['score']);
+        $this->atribuir($atividade, $cands[0]);
+        return true;
+    }
+
+    /** Envolvidos de uma lista de agendados: [professores, turmas]. */
+    private function envolvidos(array $ags): array
+    {
+        $profs = $turmas = [];
+        foreach ($ags as $ag) {
+            $profs[]  = $ag['atividade']['professor_id'];
+            foreach ($this->turmasDa($ag['atividade']) as $t) $turmas[] = $t;
+        }
+        return [array_values(array_unique($profs)), array_values(array_unique($turmas))];
+    }
+
+    /**
+     * Troca o dia de duas aulas da mesma turma. Se a troca sozinha não
+     * melhorar, tenta completar com a mudança de um dia inteiro de um dos
+     * professores envolvidos (ex.: a outra aula do professor que mudou de noite).
+     */
+    private function tentarTroca(array $a, array $b): bool
+    {
+        [$profs, $turmas] = $this->envolvidos([$a, $b]);
+        $estado = $this->estado();
+
+        $this->removerAgendado($a);
+        $this->removerAgendado($b);
+        if (!$this->colocarNoDia($a['atividade'], $b['dia'])
+            || !$this->colocarNoDia($b['atividade'], $a['dia'])) {
+            $this->restaurarEstado($estado);
+            return false;
+        }
+
+        // O ajuste mexe em aulas de outras turmas: o custo de comparação
+        // precisa incluir essas turmas também, antes e depois.
+        $turmasProfs = $turmas;
+        foreach ($this->agendados as $ag) {
+            if (in_array($ag['atividade']['professor_id'], $profs, true)) {
+                $turmasProfs[] = $ag['atividade']['turma_id'];
+            }
+        }
+        $turmasProfs = array_values(array_unique($turmasProfs));
+
+        $depoisTroca = $this->custoAfetados($profs, $turmasProfs);
+        $antesAmplo  = $this->custoComEstado($estado, $profs, $turmasProfs);
+        if ($depoisTroca < $antesAmplo - 0.001) return true;
+
+        // Troca + ajuste: muda um dia inteiro de um dos professores envolvidos
+        $aposTroca = $this->estado();
+        foreach ($this->gruposProfessorDia() as $grupo) {
+            if (!in_array($grupo[0]['atividade']['professor_id'], $profs, true)) continue;
+            foreach ($this->diasDestino($grupo) as $dest) {
+                if ($this->moverGrupo($grupo, $dest)
+                    && $this->custoAfetados($profs, $turmasProfs) < $antesAmplo - 0.001) {
+                    return true;
+                }
+                $this->restaurarEstado($aposTroca);
+            }
+        }
+
+        $this->restaurarEstado($estado);
+        return false;
+    }
+
+    /** Custo dos afetados num estado salvo, sem perder o estado atual. */
+    private function custoComEstado(array $estado, array $profs, array $turmas): float
+    {
+        $atual = $this->estado();
+        $this->restaurarEstado($estado);
+        $custo = $this->custoAfetados($profs, $turmas);
+        $this->restaurarEstado($atual);
+        return $custo;
+    }
+
+    /** Dias do curso diferentes do dia do grupo. */
+    private function diasDestino(array $grupo): array
+    {
+        $dia = $grupo[0]['dia'];
+        return array_values(array_filter(
+            $grupo[0]['atividade']['dias_semana'],
+            fn($d) => (int)$d !== $dia && (int)$d >= 1 && (int)$d <= 5
+        ));
+    }
+
+    /** Move todas as aulas do grupo (mesmo professor e dia) para $dest. */
+    private function moverGrupo(array $grupo, int $dest): bool
+    {
+        foreach ($grupo as $ag) {
+            if (!$this->removerAgendado($ag)) return false;
+        }
+        return $this->colocarTodosNoDia(array_column($grupo, 'atividade'), (int)$dest);
+    }
+
+    /**
+     * Encaixa várias atividades no mesmo dia, voltando atrás quando o horário
+     * escolhido para uma bloqueia as seguintes. Sem isso, a 1ª aula pegava o
+     * melhor horário PARA ELA e a 2ª ficava sem lugar — o dia "não cabia" mesmo
+     * cabendo (caso real: sexta do Rogério em 2027/1). Tenta os candidatos em
+     * ordem de score, no máximo POR_AULA por atividade.
+     */
+    private function colocarTodosNoDia(array $atividades, int $dia, int $i = 0, ?int &$orcamento = null): bool
+    {
+        if ($i >= count($atividades)) return true;
+        $POR_AULA = 8;
+        $orcamento ??= 300;   // tentativas por encaixe: limita o pior caso (sem solução)
+
+        $cands = $this->gerarCandidatos($atividades[$i], $dia);
+        usort($cands, fn($x, $y) => $x['score'] <=> $y['score']);
+        foreach (array_slice($cands, 0, $POR_AULA) as $c) {
+            if (--$orcamento < 0) return false;
+            $this->atribuir($atividades[$i], $c);
+            if ($this->colocarTodosNoDia($atividades, $dia, $i + 1, $orcamento)) return true;
+            $this->removerAtribuicao(count($this->agendados) - 1);
+        }
+        return false;
+    }
+
+    /**
+     * Replaneja a semana inteira de um professor fora do alvo: tira todas as
+     * aulas dele e tenta cada divisão delas entre DOIS DIAS SEGUIDOS
+     * (2^n divisões × 4 pares), encaixando com colocarTodosNoDia(). Fica com a
+     * de menor custo, se for melhor que a atual.
+     *
+     * Caso real (2027/1): Rogério em qua+qui+sex só chegava a qui+sex mexendo
+     * nas 5 aulas ao mesmo tempo — nenhuma troca ou mudança de um dia só leva
+     * até lá, e a solução era até mais barata que a atual.
+     * Só para até MAX_AULAS aulas: o número de divisões dobra a cada aula.
+     */
+    private function tentarReplanejarSemana(int $profId): bool
+    {
+        $meus = $this->aulasDoProfessor($profId);
+        if (count($meus) < 2) return false;
+
+        [$profs, $turmas] = $this->envolvidos($meus);
+        $antes  = $this->custoAfetados($profs, $turmas);
+        $estado = $this->estado();
+
+        $melhor = $this->melhorSemanaEmDoisDias($profId, $profs, $turmas);
+        if ($melhor !== null && $melhor[0] < $antes - 0.001) {
+            $this->restaurarEstado($melhor[1]);
+            return true;
+        }
+        $this->restaurarEstado($estado);
+        return false;
+    }
+
+    /**
+     * Como tentarReplanejarSemana(), mas antes tira UMA aula de outro
+     * professor numa turma do professor (as de posição fixa primeiro), e a
+     * recoloca no melhor lugar depois. Caso real (2027/1): a Ed. Física da
+     * 3º série como "última aula" na sexta fechava a tarde da turma, e o
+     * Rogério só cabia em 2 dias com ela em outro dia. Aceita se o custo
+     * conjunto (dos dois professores e das turmas) cair.
+     */
+    private function tentarReplanejarComDespejo(int $profId): bool
+    {
+        $MAX_DESPEJOS = 12;
+        $meus = $this->aulasDoProfessor($profId);
+        if (count($meus) < 2) return false;
+        [, $turmasProf] = $this->envolvidos($meus);
+
+        $alvos = array_values(array_filter(
+            $this->agendados,
+            fn($ag) => $ag['atividade']['professor_id'] !== $profId
+                && in_array($ag['atividade']['turma_id'], $turmasProf, true)
+        ));
+        // Posição fixa primeiro: são as que mais travam o dia da turma
+        usort($alvos, fn($x, $y) => (($y['atividade']['posicao_dia'] ?? 0) > 0) <=> (($x['atividade']['posicao_dia'] ?? 0) > 0));
+
+        foreach (array_slice($alvos, 0, $MAX_DESPEJOS) as $x) {
+            $profs  = array_values(array_unique([$profId, $x['atividade']['professor_id']]));
+            $turmas = array_values(array_unique(array_merge($turmasProf, [$x['atividade']['turma_id']])));
+            $antes  = $this->custoAfetados($profs, $turmas);
+            $estado = $this->estado();
+
+            if (!$this->removerAgendado($x)) continue;
+            $melhor = $this->melhorSemanaEmDoisDias($profId, $profs, $turmas);
+            if ($melhor === null) { $this->restaurarEstado($estado); continue; }
+            $this->restaurarEstado($melhor[1]);
+
+            $cands = $this->gerarCandidatos($x['atividade']);
+            if (empty($cands)) { $this->restaurarEstado($estado); continue; }
+            usort($cands, fn($c1, $c2) => $c1['score'] <=> $c2['score']);
+            $this->atribuir($x['atividade'], $cands[0]);
+
+            if ($this->custoAfetados($profs, $turmas) < $antes - 0.001) return true;
+            $this->restaurarEstado($estado);
+        }
+        return false;
+    }
+
+    /** Aulas agendadas do professor. */
+    private function aulasDoProfessor(int $profId): array
+    {
+        return array_values(array_filter(
+            $this->agendados,
+            fn($ag) => $ag['atividade']['professor_id'] === $profId
+        ));
+    }
+
+    /**
+     * Melhor divisão das aulas do professor entre dois dias seguidos (2^n
+     * divisões × 4 pares, até MAX_AULAS aulas), no estado atual. Devolve
+     * [custo, estado] ou null; o estado do gerador volta ao de entrada.
+     */
+    private function melhorSemanaEmDoisDias(int $profId, array $profs, array $turmas): ?array
+    {
+        $MAX_AULAS = 6;
+        $meus = $this->aulasDoProfessor($profId);
+        $n = count($meus);
+        if ($n < 2 || $n > $MAX_AULAS) return null;
+
+        $entrada = $this->estado();
+        foreach ($meus as $ag) $this->removerAgendado($ag);
+        $base = $this->estado();
+
+        $melhor = null;
+        foreach ([[1, 2], [2, 3], [3, 4], [4, 5]] as [$d1, $d2]) {
+            // máscara 0 e a cheia = tudo num dia só: fora (mínimo de 2 dias)
+            for ($mask = 1; $mask < (1 << $n) - 1; $mask++) {
+                $this->restaurarEstado($base);
+                $ok = true;
+                foreach ([$d1 => 0, $d2 => 1] as $dia => $bit) {
+                    $grupo = [];
+                    for ($k = 0; $k < $n; $k++) {
+                        if ((($mask >> $k) & 1) === $bit) $grupo[] = $meus[$k]['atividade'];
+                    }
+                    usort($grupo, fn($a, $b) => $b['duracao'] <=> $a['duracao']);
+                    if (!$this->colocarTodosNoDia($grupo, $dia)) { $ok = false; break; }
+                }
+                if (!$ok) continue;
+                $custo = $this->custoAfetados($profs, $turmas);
+                if ($melhor === null || $custo < $melhor[0]) $melhor = [$custo, $this->estado()];
+            }
+        }
+        $this->restaurarEstado($entrada);
+        return $melhor;
+    }
+
+    private function tentarMoverGrupo(array $grupo): bool
+    {
+        [$profs, $turmas] = $this->envolvidos($grupo);
+        $antes  = $this->custoAfetados($profs, $turmas);
+        $estado = $this->estado();
+
+        foreach ($this->diasDestino($grupo) as $dest) {
+            if ($this->moverGrupo($grupo, (int)$dest)
+                && $this->custoAfetados($profs, $turmas) < $antes - 0.001) {
+                return true;
+            }
+            $this->restaurarEstado($estado);
+        }
+        return false;
+    }
+
+    /**
      * Garante o mínimo de 2 dias de aula para professores com 2+ atividades:
      * se tudo caiu num único dia, move uma atividade para outro dia.
      */
@@ -546,13 +1116,14 @@ class ScheduleGenerator
         $entry = ['inicio' => $ag['inicio'], 'fim' => $ag['fim']];
 
         $profId  = $ag['atividade']['professor_id'];
-        $turmaId = $ag['atividade']['turma_id'];
         $dia     = $ag['dia'];
 
         $this->ocupacaoProfessor[$profId][$dia]  ??= [];
-        $this->ocupacaoTurma[$turmaId][$dia]     ??= [];
         $this->removerEntrada($this->ocupacaoProfessor[$profId][$dia], $entry);
-        $this->removerEntrada($this->ocupacaoTurma[$turmaId][$dia], $entry);
+        foreach ($this->turmasDa($ag['atividade']) as $turmaId) {
+            $this->ocupacaoTurma[$turmaId][$dia] ??= [];
+            $this->removerEntrada($this->ocupacaoTurma[$turmaId][$dia], $entry);
+        }
         if ($ag['sala_id']) {
             $this->ocupacaoSala[$ag['sala_id']][$dia] ??= [];
             $this->removerEntrada($this->ocupacaoSala[$ag['sala_id']][$dia], $entry);
@@ -565,7 +1136,9 @@ class ScheduleGenerator
     {
         $entry = ['inicio' => $ag['inicio'], 'fim' => $ag['fim']];
         $this->ocupacaoProfessor[$ag['atividade']['professor_id']][$ag['dia']][] = $entry;
-        $this->ocupacaoTurma[$ag['atividade']['turma_id']][$ag['dia']][]         = $entry;
+        foreach ($this->turmasDa($ag['atividade']) as $t) {
+            $this->ocupacaoTurma[$t][$ag['dia']][] = $this->entradaTurma($entry, $ag['atividade'], $t);
+        }
         if ($ag['sala_id']) {
             $this->ocupacaoSala[$ag['sala_id']][$ag['dia']][] = $entry;
         }
@@ -586,7 +1159,7 @@ class ScheduleGenerator
     // ──────────────────────────────────────────────────────────────
     // PONTUAÇÃO SOFT
     // ──────────────────────────────────────────────────────────────
-    private function calcularScore(array $atividade, int $dia, int $inicio, int $fim, ?int $salaId, int $pref = 1): float
+    private function calcularScore(array $atividade, int $dia, int $inicio, int $fim, ?int $salaId, int $pref = 1, bool $comDias = true): float
     {
         $score = 0.0;
 
@@ -620,7 +1193,11 @@ class ScheduleGenerator
         $cargaTurmaDia = TimeHelper::totalMinutosDia($intervsTurmaDia);
         $score += $cargaTurmaDia * $this->pesos['distribuicao_semana'];
 
-        // S5: Evitar horários extremos (penalizar início muito cedo ou muito tarde)
+        // S5: Evitar horários extremos (penalizar início muito cedo ou muito tarde).
+        // Trocar a direção deste desempate (ex.: "começar cedo no turno") muda o
+        // caminho do guloso inteiro e piorou tudo na simulação de dez/2026 (médio
+        // 20→26 aulas à tarde, professores com 3 dias). O 1º tempo vago é tratado
+        // à parte, em puxarParaInicioDoTurno().
         $turnoMeio = ($atividade['turno_inicio'] + $atividade['turno_fim']) / 2;
         $distCentro = abs($inicio - $turnoMeio);
         $score += $distCentro * $this->pesos['horario_extremo'];
@@ -628,6 +1205,23 @@ class ScheduleGenerator
         // S6: Balancear carga diária do professor
         $cargaProfDia = TimeHelper::totalMinutosDia($intervsProfDia);
         $score += $cargaProfDia * $this->pesos['balancear_professor'];
+
+        // S8: aulas em turno "evitar" da turma (por aula, não por encontro:
+        // um bloco de 3 aulas na tarde pesa 3×).
+        $amarelas = $this->aulasEmTurnoEvitar($atividade, $dia, $inicio, $fim);
+        if ($amarelas) $score += $amarelas * $this->pesos['turno_evitar_turma'];
+
+        // S9: encontro que atravessa o almoço/jantar (intervalo entre turnos)
+        if ($this->atravessaIntervaloEntreTurnos($atividade['curso_id'], $dia, $inicio, $fim)) {
+            $score += $this->pesos['atravessar_almoco'];
+        }
+
+        // S10: vão de progressão parcial na turma vinculada (meio/ponta do turno)
+        $score += $this->custoVaoProgressao($atividade, $dia, $inicio, $fim);
+
+        // S7 fica de fora quando o custo dos dias é medido no professor
+        // inteiro (custoDiasProfessor), nos movimentos compostos.
+        if (!$comDias) return $score;
 
         // S7: Compactar a semana do professor em torno de 2 dias:
         //  - abrir o 2º dia é desejável (mínimo de 2 dias por professor);
@@ -642,14 +1236,14 @@ class ScheduleGenerator
         if ($nDias === 1) {
             if ($diaNovo) {
                 // Preferência por abrir o 2º dia perto do 1º (evita seg+sex)
-                $distMin = min(array_map(fn($d) => abs($d - $dia), $diasProf));
+                $distMin = $this->distanciaDias($atividade['professor_id'], min(array_map(fn($d) => abs($d - $dia), $diasProf)));
                 $score += $this->pesos['preferencia_dia2'] * $distMin;
             } else {
                 // Empilhar tudo num único dia: empurra para abrir o 2º dia
                 $score += $this->pesos['compactar_professor'] * 0.4;
             }
         } elseif ($nDias >= 2 && $diaNovo) {
-            $distMin = min(array_map(fn($d) => abs($d - $dia), $diasProf));
+            $distMin = $this->distanciaDias($atividade['professor_id'], min(array_map(fn($d) => abs($d - $dia), $diasProf)));
             $score += $this->pesos['compactar_professor'] * $distMin;
         }
 
@@ -669,16 +1263,204 @@ class ScheduleGenerator
         return array_values(array_filter($this->salas, fn($s) => (bool)$s['ativo']));
     }
 
-    private function getOcupadoCombinado(int $profId, int $turmaId, ?int $salaId, int $dia): array
+    /**
+     * Turma da atividade + as que também assistem a ela (progressão parcial):
+     * a aula ocupa a agenda de todas. Regra dura — vale em todas as fases,
+     * porque toda a ocupação passa por atribuir()/removerAtribuicao().
+     */
+    private function turmasDa(array $atividade): array
     {
-        $ocp = array_merge(
-            $this->ocupacaoProfessor[$profId][$dia] ?? [],
-            $this->ocupacaoTurma[$turmaId][$dia] ?? []
-        );
+        return empty($atividade['turmas_extra'])
+            ? [$atividade['turma_id']]
+            : array_merge([$atividade['turma_id']], $atividade['turmas_extra']);
+    }
+
+    /**
+     * S10 — quanto esta aula PIORA os vãos de progressão (com ela − sem ela):
+     *  - aula própria da turma: pode pôr um vão de progressão dela na ponta ou
+     *    no meio do turno;
+     *  - aula com turmas vinculadas: é o próprio vão na agenda de cada uma.
+     * Ideal = a turma vinculada sem nenhuma aula própria naquele turno do dia.
+     */
+    private function custoVaoProgressao(array $atividade, int $dia, int $inicio, int $fim): float
+    {
+        $nova  = ['inicio' => $inicio, 'fim' => $fim];
+        $custo = 0.0;
+
+        // a) aula própria da turma, perto de vãos de progressão já agendados
+        $ocp = $this->ocupacaoTurma[$atividade['turma_id']][$dia] ?? [];
+        $vaos = array_filter($ocp, fn($e) => !empty($e['extra']));
+        if ($vaos) {
+            $proprias = array_filter($ocp, fn($e) => empty($e['extra']));
+            $custo += $this->penalVaos($vaos, array_merge($proprias, [$nova]))
+                    - $this->penalVaos($vaos, $proprias);
+        }
+
+        // b) a aula é o vão de progressão em cada turma vinculada
+        foreach ($atividade['turmas_extra'] ?? [] as $tx) {
+            $ocpX = $this->ocupacaoTurma[$tx][$dia] ?? [];
+            $proprias = array_filter($ocpX, fn($e) => empty($e['extra']));
+            $custo += $this->penalVaos([$nova], $proprias);
+            // Turma vinculada com lacuna: a progressão deve cair dentro dela
+            if ($this->lacunasDaTurma($tx) && !$this->dentroDeLacuna($tx, $dia, $inicio, $fim)) {
+                $custo += $this->pesos['progressao_fora_lacuna'];
+            }
+        }
+        return $custo;
+    }
+
+    /**
+     * Turnos bloqueados da turma DENTRO do expediente do curso dela (dias e
+     * horário do curso): [dia][turno] = true. O noturno do médio, por
+     * exemplo, não conta — o curso nem funciona à noite.
+     */
+    private function lacunasDaTurma(int $turmaId): array
+    {
+        if (array_key_exists($turmaId, $this->cacheLacunas)) return $this->cacheLacunas[$turmaId];
+        $cursoId = (int)(Database::fetchValue("SELECT curso_id FROM turmas WHERE id = ?", [$turmaId]) ?: 0);
+        $curso   = $this->cursos[$cursoId] ?? null;
+        $r = [];
+        if ($curso) {
+            $ini  = TimeHelper::toMinutes($curso['turno_inicio']);
+            $fim  = TimeHelper::toMinutes($curso['turno_fim']);
+            $dias = $curso['dias_semana'];   // carregarDados() já decodifica o JSON
+            $dias = array_map('intval', is_array($dias) ? $dias : (json_decode((string)$dias, true) ?: []));
+            foreach ($dias as $d) {
+                foreach ($this->turnos as $k => $t) {
+                    if ($t['inicio'] >= $fim || $t['fim'] <= $ini) continue;   // fora do horário do curso
+                    if (empty($this->disponibilidadeTurma[$turmaId][$d][$k])) $r[$d][$k] = true;
+                }
+            }
+        }
+        return $this->cacheLacunas[$turmaId] = $r;
+    }
+
+    /** A aula [inicio,fim) cai inteira em turnos bloqueados (lacuna) da turma? */
+    private function dentroDeLacuna(int $turmaId, int $dia, int $inicio, int $fim): bool
+    {
+        $lac = $this->lacunasDaTurma($turmaId)[$dia] ?? [];
+        if (!$lac) return false;
+        foreach ($this->turnos as $k => $t) {
+            if ($inicio >= $t['fim'] || $fim <= $t['inicio']) continue;
+            if (empty($lac[$k])) return false;
+        }
+        return true;
+    }
+
+    /** Soma, por vão: meio (aula própria antes E depois no turno), ponta (só de um lado) ou 0. */
+    private function penalVaos(array $vaos, array $proprias): float
+    {
+        $total = 0.0;
+        foreach ($vaos as $v) {
+            $t = $this->turnoDoMinuto($v['inicio']);
+            if ($t === null) continue;
+            $antes = $depois = false;
+            foreach ($proprias as $p) {
+                if ($p['inicio'] < $t['inicio'] || $p['inicio'] >= $t['fim']) continue;  // outro turno
+                if ($p['fim'] <= $v['inicio']) $antes = true;
+                elseif ($p['inicio'] >= $v['fim']) $depois = true;
+            }
+            if ($antes && $depois)    $total += $this->pesos['progressao_meio'];
+            elseif ($antes || $depois) $total += $this->pesos['progressao_ponta'];
+        }
+        return $total;
+    }
+
+    /**
+     * Entrada de ocupação da turma. Na turma VINCULADA (progressão parcial) ela
+     * leva 'extra' => true: ocupa a agenda (regra dura), mas para a turma é um
+     * vão — custoVaoProgressao() precisa distinguir. removerEntrada() compara
+     * só início/fim, então a marca não atrapalha a remoção.
+     */
+    private function entradaTurma(array $entry, array $atividade, int $turmaId): array
+    {
+        return $turmaId === $atividade['turma_id'] ? $entry : $entry + ['extra' => true];
+    }
+
+    /** Turmas vinculadas que assistem ao k-ésimo encontro da disciplina. */
+    private function turmasExtraDoEncontro(array $extras, int $turmaPropria, int $k): array
+    {
+        $r = [];
+        foreach ($extras as $tid => $n) {
+            if ($tid !== $turmaPropria && ($n === null || $k <= $n)) $r[] = $tid;
+        }
+        return $r;
+    }
+
+    private function getOcupadoCombinado(int $profId, array $turmaIds, ?int $salaId, int $dia): array
+    {
+        $ocp = $this->ocupacaoProfessor[$profId][$dia] ?? [];
+        foreach ($turmaIds as $t) {
+            $ocp = array_merge($ocp, $this->ocupacaoTurma[$t][$dia] ?? []);
+        }
         if ($salaId !== null) {
             $ocp = array_merge($ocp, $this->ocupacaoSala[$salaId][$dia] ?? []);
         }
         return $ocp;
+    }
+
+    /**
+     * Passe final: a PRIMEIRA aula da turma num turno (manhã/tarde/noite) que
+     * começa depois do 1º tempo é puxada para mais cedo no MESMO dia, se couber
+     * e não piorar nenhum outro critério (custo medido sem o S5, que é o que
+     * prefere o meio do período). Caso real: Projeto Integrador II do noturno
+     * (Técnico em Manutenção) sempre às 19:45, com 19:00 vago — janela_turma só
+     * conta buraco ENTRE aulas, e o S5 desempatava a favor das 19:45.
+     * Mesmo dia = dias do professor intactos.
+     */
+    private function puxarParaInicioDoTurno(): void
+    {
+        $pesoS5 = $this->pesos['horario_extremo'];
+        $this->pesos['horario_extremo'] = 0.0;
+        $puxadas = 0;
+
+        foreach (array_values($this->agendados) as $ag) {
+            $turno = $this->turnoDoMinuto($ag['inicio']);
+            if ($turno === null) continue;
+
+            // Só a primeira aula da turma naquele turno do dia
+            $primeira = true;
+            foreach ($this->agendados as $outra) {
+                if ($outra['dia'] === $ag['dia']
+                    && $outra['atividade']['turma_id'] === $ag['atividade']['turma_id']
+                    && $outra['inicio'] < $ag['inicio']
+                    && $outra['inicio'] >= $turno['inicio']) { $primeira = false; break; }
+            }
+            if (!$primeira) continue;
+
+            [$profs, $turmas] = $this->envolvidos([$ag]);
+            $antes  = $this->custoAfetados($profs, $turmas);
+            $estado = $this->estado();
+            if (!$this->removerAgendado($ag)) continue;
+
+            $cands = array_values(array_filter(
+                $this->gerarCandidatos($ag['atividade'], $ag['dia']),
+                fn($c) => $c['inicio'] < $ag['inicio'] && $c['inicio'] >= $turno['inicio']
+            ));
+            usort($cands, fn($x, $y) => $x['inicio'] <=> $y['inicio'] ?: $x['score'] <=> $y['score']);
+
+            $semAula = $this->estado();
+            $ok = false;
+            foreach ($cands as $c) {
+                $this->restaurarEstado($semAula);
+                $this->atribuir($ag['atividade'], $c);
+                if ($this->custoAfetados($profs, $turmas) <= $antes + 0.001) { $ok = true; break; }
+            }
+            if ($ok) { $puxadas++; continue; }
+            $this->restaurarEstado($estado);
+        }
+
+        $this->pesos['horario_extremo'] = $pesoS5;
+        if ($puxadas) $this->log("Aulas puxadas para o 1º tempo do turno: {$puxadas}");
+    }
+
+    /** Turno (faixa da tabela `turnos`) que contém o minuto, ou null. */
+    private function turnoDoMinuto(int $min): ?array
+    {
+        foreach ($this->turnos as $t) {
+            if ($min >= $t['inicio'] && $min < $t['fim']) return $t;
+        }
+        return null;
     }
 
     /**
@@ -699,6 +1481,91 @@ class ScheduleGenerator
         }
 
         return $tocou;   // fora de qualquer turno = fora do expediente
+    }
+
+    /**
+     * Quantas aulas (slots da malha) do encontro caem num turno "evitar" da
+     * turma. O slot pertence ao turno que contém o seu início.
+     */
+    private function aulasEmTurnoEvitar(array $atividade, int $dia, int $inicio, int $fim): int
+    {
+        $doDia = $this->disponibilidadeTurma[$atividade['turma_id']][$dia] ?? [];
+        if (!in_array(2, $doDia, true)) return 0;
+
+        $n = 0;
+        foreach ($this->slotsAula($atividade['curso_id'], $dia) as $s) {
+            if ($s['inicio'] < $inicio || $s['fim'] > $fim) continue;
+            foreach ($this->turnos as $chave => $t) {
+                if ($s['inicio'] >= $t['inicio'] && $s['inicio'] < $t['fim']) {
+                    if (($doDia[$chave] ?? 0) === 2) $n++;
+                    break;
+                }
+            }
+        }
+        return $n;
+    }
+
+    /**
+     * O encontro engloba um intervalo do curso que contém a passagem de um
+     * turno para o outro (ex.: almoço 11:50–13:30 contém 12:30)? Intervalo
+     * curto DENTRO de um turno (recreio) não conta.
+     */
+    private function atravessaIntervaloEntreTurnos(int $cursoId, int $dia, int $inicio, int $fim): bool
+    {
+        $fronteiras = [];
+        $primeiro   = min(array_column($this->turnos, 'inicio') ?: [0]);
+        foreach ($this->turnos as $t) {
+            if ($t['inicio'] > $primeiro) $fronteiras[] = $t['inicio'];
+        }
+        foreach ($this->intervalos[$cursoId][$dia] ?? [] as $iv) {
+            if ($iv['inicio'] < $inicio || $iv['fim'] > $fim) continue;   // não está dentro do encontro
+            foreach ($fronteiras as $f) {
+                if ($f >= $iv['inicio'] && $f <= $iv['fim']) return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Regra dura de posição no dia (disciplinas.posicao_dia), nos dois sentidos:
+     *  - a própria atividade é "primeira": nenhuma aula da turma pode começar
+     *    antes dela no dia; "última": nenhuma pode começar depois do fim dela;
+     *  - uma atividade comum não pode cair antes de uma "primeira" já agendada
+     *    nem depois de uma "última" já agendada.
+     * Com isso a ordem de agendamento não importa. Duas "últimas" da mesma
+     * turma nunca dividem um dia (cada uma exigiria vir depois da outra).
+     */
+    private function violaPosicaoNoDia(array $atividade, int $dia, int $inicio, int $fim): bool
+    {
+        $pos = $atividade['posicao_dia'] ?? 0;
+        foreach ($this->agendados as $ag) {
+            if ($ag['dia'] !== $dia || $ag['atividade']['turma_id'] !== $atividade['turma_id']) continue;
+            $outra = $ag['atividade']['posicao_dia'] ?? 0;
+
+            if ($pos === 1 && $ag['inicio'] < $inicio) return true;    // algo antes da "primeira"
+            if ($pos === 2 && $ag['inicio'] >= $fim) return true;      // algo depois da "última"
+            if ($outra === 1 && $inicio < $ag['inicio']) return true;  // eu antes de uma "primeira"
+            if ($outra === 2 && $inicio >= $ag['fim']) return true;    // eu depois de uma "última"
+        }
+        return false;
+    }
+
+    /**
+     * O professor da atividade já tem, neste dia, aula de OUTRA disciplina
+     * na mesma turma?
+     */
+    private function professorTemOutraDisciplinaNaTurma(array $atividade, int $dia): bool
+    {
+        foreach ($this->agendados as $ag) {
+            $o = $ag['atividade'];
+            if ($ag['dia'] === $dia
+                && $o['professor_id'] === $atividade['professor_id']
+                && $o['turma_id'] === $atividade['turma_id']
+                && $o['disciplina_id'] !== $atividade['disciplina_id']) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private function professorDisponivelDia(int $profId, int $dia): bool

@@ -31,11 +31,16 @@ $geracao      = $geracoes[0] ?? null;
       <?= $semAtribuir ?> disciplina(s) sem professor — serão ignoradas na geração.
     </div>
     <?php endif; ?>
-    <form method="POST" action="<?= $base ?>/horarios/<?= $semestreId ?>/gerar">
+    <form method="POST" action="<?= $base ?>/horarios/<?= $semestreId ?>/gerar"
+          <?php if ($geracao): ?>
+          data-confirmar-frase="<?= \App\Controllers\HorariosController::FRASE_REGERAR ?>"
+          data-confirmar-msg="Regerar substitui o horário atual, incluindo ajustes manuais, anotações e itens no limbo."
+          <?php else: ?>
+          onsubmit="return confirm('Gerar horário?')"
+          <?php endif; ?>>
       <div class="row g-3">
         <div class="col-auto">
-          <button type="submit" class="btn btn-primary"
-                  onclick="return confirm('<?= $geracao ? 'Isso substituirá o horário atual. Continuar?' : 'Gerar horário?' ?>')">
+          <button type="submit" class="btn btn-primary">
             <i class="bi bi-magic me-1"></i><?= $geracao ? 'Regerar Horário' : 'Gerar Horário' ?>
           </button>
         </div>

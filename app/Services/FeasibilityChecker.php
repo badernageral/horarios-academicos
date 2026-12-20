@@ -100,6 +100,22 @@ class FeasibilityChecker
             ];
         }
 
+        // 1b. Turmas que também assistem (progressão parcial): a aula ocupa a
+        //     agenda delas, então entra na demanda delas também.
+        $porDisc = [];
+        foreach ($discs as $d) $porDisc[(int)$d['id']] = $d;
+        foreach (Database::fetchAll(
+            "SELECT x.disciplina_id, x.turma_id, x.encontros FROM disciplina_turmas_extra x
+             JOIN disciplinas dx ON dx.id = x.disciplina_id JOIN cursos cx ON cx.id = dx.curso_id AND cx.progressao_parcial = 1"
+        ) as $x) {
+            $tid = (int)$x['turma_id'];
+            $d   = $porDisc[(int)$x['disciplina_id']] ?? null;
+            if (!$d || !isset($demandaTurma[$tid])) continue;
+            $enc = (int)$d['qtd_encontros_semanais'];
+            if ($x['encontros'] !== null) $enc = min($enc, (int)$x['encontros']);   // só os que assiste
+            $demandaTurma[$tid] += (int)$d['qtd_aulas'] * $enc;
+        }
+
         // 2. Demanda semanal da turma × capacidade (já descontadas as lacunas)
         foreach ($demandaTurma as $tid => $demanda) {
             $cap = $turmaInfo[$tid]['capacidade'];

@@ -88,6 +88,15 @@ $gradeDisp   = $gradeDisp ?? [];
               <div class="form-text">Último semestre em que leciona (fim de contrato). Some dos
                 semestres seguintes; em branco = sem data de saída.</div>
             </div>
+            <div class="col-12">
+              <div class="form-check">
+                <input class="form-check-input" type="checkbox" name="permite_lacunas" value="1"
+                       id="permiteLacunas" <?= !empty($professor['permite_lacunas']) ? 'checked' : '' ?>>
+                <label class="form-check-label" for="permiteLacunas">Permite lacunas entre os dias de aula</label>
+              </div>
+              <div class="form-text">O gerador continua buscando poucos dias de aula, mas eles não
+                precisam ser seguidos (ex.: segunda e quarta).</div>
+            </div>
           </div>
         </div>
       </div>

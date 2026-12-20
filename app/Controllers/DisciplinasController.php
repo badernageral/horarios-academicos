@@ -4,6 +4,7 @@ namespace App\Controllers;
 
 use App\Models\{Disciplina, Turma, Curso, Nda};
 use App\Services\FeasibilityChecker;
+use App\Core\Database;
 
 class DisciplinasController extends BaseController
 {
@@ -78,8 +79,9 @@ class DisciplinasController extends BaseController
         }
         unset($g);
 
+        $turmasExtra = Disciplina::turmasExtraTodas();
         $this->render('disciplinas/index', compact(
-            'disciplinas', 'grupos', 'flash', 'sort', 'dir',
+            'disciplinas', 'grupos', 'flash', 'sort', 'dir', 'turmasExtra',
             'cursoFiltro', 'turmaFiltro', 'ndaFiltro', 'filtroAtivo',
             'cursosFiltro', 'turmasFiltro', 'ndasFiltro', 'voltarUrl'
         ));
@@ -128,6 +130,9 @@ class DisciplinasController extends BaseController
             // Vazio = "Qualquer NDA": a disciplina não é de um núcleo específico.
             'nda_id'                 => ($nda = $this->post('nda_id')) !== '' && $nda !== null
                                           ? (int)$nda : null,
+            // Posição no dia: 0 qualquer, 1 primeira aula, 2 última aula (regra dura)
+            'posicao_dia'            => in_array((int)$this->post('posicao_dia', 0), [0, 1, 2], true)
+                                          ? (int)$this->post('posicao_dia', 0) : 0,
             'ativo'                  => (int)$this->post('ativo', 1),
         ];
 
@@ -136,6 +141,8 @@ class DisciplinasController extends BaseController
             $turmaAnterior = (int)(Disciplina::find((int)$id)['turma_id'] ?? 0);
 
             Disciplina::update((int)$id, $data);
+            Disciplina::salvarTurmasExtra((int)$id, $turmaId, $this->turmasExtraPermitidas($turma, (array)$this->post('turmas_extra', [])),
+                (array)$this->post('turmas_extra_enc', []));
 
             if ($turmaAnterior !== 0 && $turmaAnterior !== $turmaId) {
                 // Diagnóstico apenas: a grade NÃO é alterada nem regerada aqui.
@@ -151,10 +158,27 @@ class DisciplinasController extends BaseController
                 $this->flash('success', 'Disciplina atualizada!');
             }
         } else {
-            Disciplina::create($data);
+            $novoId = Disciplina::create($data);
+            Disciplina::salvarTurmasExtra($novoId, $turmaId, $this->turmasExtraPermitidas($turma, (array)$this->post('turmas_extra', [])),
+                (array)$this->post('turmas_extra_enc', []));
             $this->flash('success', 'Disciplina cadastrada!');
         }
         $this->redirect($this->voltarSeguro($this->post('voltar', '')));
+    }
+
+    /**
+     * "Também assistida por" só vale em curso com progressão parcial, e só
+     * com turmas do MESMO curso — o resto do POST é descartado.
+     */
+    private function turmasExtraPermitidas(?array $turma, array $ids): array
+    {
+        if (!$turma) return [];
+        $curso = Database::fetchOne("SELECT progressao_parcial FROM cursos WHERE id = ?", [(int)$turma['curso_id']]);
+        if (empty($curso['progressao_parcial'])) return [];
+        $doCurso = array_map('intval', array_column(Database::fetchAll(
+            "SELECT id FROM turmas WHERE curso_id = ?", [(int)$turma['curso_id']]
+        ), 'id'));
+        return array_values(array_intersect(array_map('intval', $ids), $doCurso));
     }
 
     public function editar(string $id): void
@@ -165,8 +189,9 @@ class DisciplinasController extends BaseController
         if (!$disciplina) $this->redirect('/disciplinas');
         $ndas   = Nda::allAtivos();
         $voltar = $this->voltarSeguro($this->get('voltar', ''));
+        $turmasExtra = Disciplina::turmasExtra((int)$id);
         $this->render('disciplinas/form', compact(
-            'disciplina', 'turmas', 'ndas', 'config', 'voltar'
+            'disciplina', 'turmas', 'ndas', 'config', 'voltar', 'turmasExtra'
         ) + ['flash' => null]);
     }
 

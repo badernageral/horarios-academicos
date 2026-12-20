@@ -344,12 +344,31 @@ class HorariosController extends BaseController
         $this->redirect('/horarios');
     }
 
+    /** Frase que precisa ser digitada para substituir uma grade já gerada. */
+    public const FRASE_REGERAR = 'REGERAR';
+
     // ── Geração ───────────────────────────────────────────────────
     public function gerar(string $id): void
     {
         $semestreId = (int)$id;
         $semestre   = Database::fetchOne("SELECT * FROM semestres WHERE id = ?", [$semestreId]);
         if (!$semestre) $this->redirect('/horarios');
+
+        // Regerar apaga a grade atual, com os ajustes manuais: exige a frase
+        // digitada (janela do app.js). Conferido aqui também, para um POST sem
+        // a janela (JS desligado, outra aba antiga) não passar direto.
+        $temGrade = (bool) Database::fetchValue(
+            "SELECT 1 FROM horarios h JOIN geracoes g ON g.id = h.geracao_id
+             WHERE g.semestre_id = ? LIMIT 1",
+            [$semestreId]
+        );
+        $digitada = strtoupper(trim((string)$this->post('confirmacao', '')));
+        if ($temGrade && $digitada !== self::FRASE_REGERAR) {
+            $this->flash('danger', 'Nada foi alterado: para regerar, digite ' . self::FRASE_REGERAR . ' na confirmação.');
+            $ref  = $_SERVER['HTTP_REFERER'] ?? '';
+            $path = (string) parse_url($ref, PHP_URL_PATH);
+            $this->redirect(str_starts_with($path, BASE_PATH . '/') ? substr($path, strlen(BASE_PATH)) : '/horarios');
+        }
 
         $pesosPost = $this->post('pesos', []);
         $pesos = [];
@@ -370,6 +389,9 @@ class HorariosController extends BaseController
         $geracaoId = (int)Database::lastInsertId();
 
         try {
+            // Os movimentos compostos do gerador levam segundos com os dados
+            // reais; o padrão de 30s do PHP não pode cortar a geração no meio.
+            @set_time_limit(300);
             $gerador   = new ScheduleGenerator($geracaoId, $semestreId, $pesos);
             $resultado = $gerador->gerar();
             $this->flash(
@@ -671,7 +693,8 @@ class HorariosController extends BaseController
             return;
         }
 
-        $erro = $this->conflitosNaPosicao($h, $novoDia, $novaHoraInicio, $novaHoraFim, [$horarioId]);
+        $erro = $this->conflitosNaPosicao($h, $novoDia, $novaHoraInicio, $novaHoraFim, [$horarioId])
+             ?? $this->progressaoPiora((int)$h['geracao_id'], [$horarioId => [$novoDia, $novaHoraInicio, $novaHoraFim]]);
         if ($erro !== null) {
             echo json_encode(['ok' => false, 'erro' => $erro]);
             return;
@@ -732,7 +755,11 @@ class HorariosController extends BaseController
 
         $excluir = [$idA, $idB];
         $erro = $this->conflitosNaPosicao($a, $diaA, $janelaA['inicio'], $janelaA['fim'], $excluir)
-             ?? $this->conflitosNaPosicao($b, $diaB, $janelaB['inicio'], $janelaB['fim'], $excluir);
+             ?? $this->conflitosNaPosicao($b, $diaB, $janelaB['inicio'], $janelaB['fim'], $excluir)
+             ?? $this->progressaoPiora((int)$a['geracao_id'], [
+                    $idA => [$diaA, $janelaA['inicio'], $janelaA['fim']],
+                    $idB => [$diaB, $janelaB['inicio'], $janelaB['fim']],
+                ]);
         if ($erro !== null) {
             echo json_encode(['ok' => false, 'erro' => $erro]);
             return;
@@ -877,6 +904,76 @@ class HorariosController extends BaseController
      * Verifica conflitos de turma/professor/sala para o horário $h na posição
      * indicada, ignorando os ids em $excluir. Retorna mensagem de erro ou null.
      */
+    /**
+     * Progressão parcial (disciplina_turmas_extra) após um movimento:
+     * a turma vinculada precisa ficar livre em pelo menos N encontros da
+     * disciplina (N = `encontros`, ou todos). $novos[id] = [dia, ini, fim]
+     * são as posições depois do movimento. Só recusa se PIORAR algum vínculo
+     * envolvido — grade gerada antes do vínculo não trava o arrastar.
+     */
+    private function progressaoPiora(int $geracaoId, array $novos): ?string
+    {
+        $vinculos = Database::fetchAll(
+            "SELECT x.disciplina_id, x.turma_id, x.encontros, d.nome AS disc, t.serie_periodo AS turma
+             FROM disciplina_turmas_extra x
+             JOIN disciplinas d ON d.id = x.disciplina_id
+             JOIN cursos c ON c.id = d.curso_id AND c.progressao_parcial = 1
+             JOIN turmas t ON t.id = x.turma_id"
+        );
+        if (!$vinculos) return null;
+
+        $hs = Database::fetchAll(
+            "SELECT id, disciplina_id, turma_id, dia_semana, hora_inicio, hora_fim
+             FROM horarios WHERE geracao_id = ? AND dia_semana > 0", [$geracaoId]
+        );
+        $depois = [];
+        $movidos = ['disc' => [], 'turma' => []];
+        foreach (Database::fetchAll(
+            "SELECT id, disciplina_id, turma_id, dia_semana, hora_inicio, hora_fim FROM horarios WHERE geracao_id = ?",
+            [$geracaoId]
+        ) as $h) {
+            if (isset($novos[(int)$h['id']])) {
+                [$h['dia_semana'], $h['hora_inicio'], $h['hora_fim']] = $novos[(int)$h['id']];
+                $movidos['disc'][(int)$h['disciplina_id']] = true;
+                $movidos['turma'][(int)$h['turma_id']]     = true;
+            }
+            if ((int)$h['dia_semana'] > 0) $depois[] = $h;
+        }
+
+        // Encontros da disciplina em que a turma vinculada não tem aula própria
+        $livres = function (array $lista, int $disc, int $turma): array {
+            $n = 0; $total = 0;
+            foreach ($lista as $e) {
+                if ((int)$e['disciplina_id'] !== $disc) continue;
+                $total++;
+                $ini = TimeHelper::toHms($e['hora_inicio']); $fim = TimeHelper::toHms($e['hora_fim']);
+                $bate = false;
+                foreach ($lista as $o) {
+                    if ((int)$o['turma_id'] === $turma && (int)$o['dia_semana'] === (int)$e['dia_semana']
+                        && TimeHelper::toHms($o['hora_inicio']) < $fim && TimeHelper::toHms($o['hora_fim']) > $ini) {
+                        $bate = true; break;
+                    }
+                }
+                if (!$bate) $n++;
+            }
+            return [$n, $total];
+        };
+
+        foreach ($vinculos as $v) {
+            $disc = (int)$v['disciplina_id']; $turma = (int)$v['turma_id'];
+            if (empty($movidos['disc'][$disc]) && empty($movidos['turma'][$turma])) continue;
+            [$antes]          = $livres($hs, $disc, $turma);
+            [$agora, $total]  = $livres($depois, $disc, $turma);
+            $precisa = $v['encontros'] === null ? $total : min((int)$v['encontros'], $total);
+            if ($agora < $precisa && $agora < $antes) {
+                return "Progressão: a {$v['turma']} também assiste a {$v['disc']} e precisa ficar livre em "
+                     . ($v['encontros'] === null ? 'todos os encontros' : "{$precisa} encontro(s)")
+                     . " dela — este movimento tira isso.";
+            }
+        }
+        return null;
+    }
+
     private function conflitosNaPosicao(array $h, int $dia, string $ini, string $fim, array $excluir): ?string
     {
         // Comparação lexicográfica exige formato uniforme HH:MM:SS dos dois lados
@@ -899,6 +996,7 @@ class HorariosController extends BaseController
             );
             if ($conflito) return $msg;
         }
+
         return null;
     }
 

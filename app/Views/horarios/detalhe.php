@@ -72,7 +72,12 @@ $semestreLabel = $pageTitle;
           </div>
         </div>
         <form method="POST" action="<?= $base ?>/horarios/<?= $semestreId ?>/gerar" class="mt-auto"
-              onsubmit="return confirm('<?= $geracao ? 'Isso substituirá o horário atual. Continuar?' : 'Gerar horário agora?' ?>')">
+              <?php if ($geracao): ?>
+              data-confirmar-frase="<?= \App\Controllers\HorariosController::FRASE_REGERAR ?>"
+              data-confirmar-msg="Regerar substitui o horário atual, incluindo ajustes manuais, anotações e itens no limbo."
+              <?php else: ?>
+              onsubmit="return confirm('Gerar horário agora?')"
+              <?php endif; ?>>
           <button type="submit" class="btn btn-primary w-100">
             <i class="bi bi-magic me-1"></i><?= $geracao ? 'Regerar Horário' : 'Gerar Horário' ?>
           </button>

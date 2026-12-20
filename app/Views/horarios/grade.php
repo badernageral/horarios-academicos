@@ -245,7 +245,8 @@ body.sem-lacunas .grade-cell.cell-lacuna {
   </button>
   <?php if (!empty($semestreId)): ?>
   <form method="POST" action="<?= $base ?>/horarios/<?= $semestreId ?>/gerar" class="mb-0"
-        onsubmit="return confirm('Regerar o horário descarta esta geração, incluindo ajustes manuais e itens no limbo. Continuar?');">
+        data-confirmar-frase="<?= \App\Controllers\HorariosController::FRASE_REGERAR ?>"
+        data-confirmar-msg="Regerar o horário descarta esta geração, incluindo ajustes manuais, anotações e itens no limbo.">
     <button type="submit" class="btn btn-sm btn-primary">
       <i class="bi bi-arrow-repeat me-1"></i>Regerar
     </button>
@@ -277,9 +278,10 @@ body.sem-lacunas .grade-cell.cell-lacuna {
       geração — inclusive os ajustes manuais feitos por arrastar e soltar.
     </div>
     <?php if (!empty($semestreId)): ?>
-    <?php // Regerar exige clique + confirmação: nada acontece sozinho. ?>
+    <?php // Regerar exige clique + frase digitada: nada acontece sozinho. ?>
     <form method="POST" action="<?= $base ?>/horarios/<?= $semestreId ?>/gerar" class="mb-0"
-          onsubmit="return confirm('Regerar descarta esta geração, incluindo ajustes manuais e itens no limbo. Continuar?');">
+          data-confirmar-frase="<?= \App\Controllers\HorariosController::FRASE_REGERAR ?>"
+          data-confirmar-msg="Regerar descarta esta geração, incluindo ajustes manuais, anotações e itens no limbo.">
       <button type="submit" class="btn btn-sm btn-warning">
         <i class="bi bi-arrow-repeat me-1"></i>Regerar agora
       </button>
@@ -701,7 +703,7 @@ body.sem-lacunas .grade-cell.cell-lacuna {
                 data-dia="<?= $dNum ?>"
                 data-turma-id="<?= $turmaId ?>"
                 data-slot="<?= $slotIdx ?>"
-                data-hora-inicio="<?= substr($h['hora_inicio'],0,5) ?>"
+                data-hora-inicio="<?= \App\Services\TimeHelper::fromMinutes($slotMin) ?>"
                 rowspan="<?= $span ?>"
                 style="background:<?= $bg ?>;border-left:4px solid <?= $cor ?>">
               <div class="disc-block"
@@ -827,9 +829,19 @@ function showToast(msg, type) {
     sessionStorage.setItem('sgaUndo', JSON.stringify({ ...acao, ts: Date.now() }));
   }
 
+  // Bloco que ocupa a célula, ignorando o PRÓPRIO bloco arrastado. Uma aula de
+  // N tempos vira N elementos (um por linha) com o mesmo data-horario-id: sem
+  // isso, soltar uma aula de 3 tempos uma linha abaixo "achava" ela mesma na
+  // célula e tentava trocá-la consigo — só passando pelo limbo funcionava.
+  function ocupanteDe(cell) {
+    const b = cell.querySelector('.disc-block');
+    if (!b || !draggingEl) return b;
+    return b.dataset.horarioId === draggingEl.dataset.horarioId ? null : b;
+  }
+
   function isValidTarget(cell) {
     if (cell.dataset.turmaId !== draggingTurma) return false;
-    const ocupante = cell.querySelector('.disc-block');
+    const ocupante = ocupanteDe(cell);
     if (!ocupante) return true;
     // Célula ocupada: vale como troca (swap), exceto vindo do limbo
     return !draggingLimbo && ocupante !== draggingEl;
@@ -961,7 +973,7 @@ function showToast(msg, type) {
       }
 
       const el       = draggingEl;
-      const ocupante = cell.querySelector('.disc-block');
+      const ocupante = ocupanteDe(cell);
 
       // ── Troca (swap): soltou sobre célula ocupada da mesma turma ──
       if (ocupante) {
@@ -994,6 +1006,12 @@ function showToast(msg, type) {
       const horarioId      = parseInt(el.dataset.horarioId);
       const novoDia        = parseInt(cell.dataset.dia);
       const novaHoraInicio = cell.dataset.horaInicio;
+
+      // Soltou onde a própria aula já começa: nada a fazer (evita recarregar).
+      // A 1ª linha do bloco na ordem do DOM é a de início da aula.
+      const inicioAtual = document.querySelector('.grade-cell .disc-block[data-horario-id="' + horarioId + '"]');
+      if (inicioAtual && inicioAtual.dataset.dia === String(novoDia)
+          && inicioAtual.closest('.grade-cell').dataset.horaInicio === novaHoraInicio) return;
 
       fetch(base + '/horarios/geracao/mover', {
         method: 'POST',

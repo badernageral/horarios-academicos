@@ -69,6 +69,16 @@ $intervalos = $curso['intervalos'] ?? [];
                 <?php endforeach; ?>
               </div>
             </div>
+
+            <div class="col-12">
+              <div class="form-check">
+                <input type="checkbox" name="progressao_parcial" value="1" class="form-check-input"
+                       id="progressaoParcial" <?= !empty($curso['progressao_parcial']) ? 'checked' : '' ?>>
+                <label class="form-check-label" for="progressaoParcial">Tem progressão parcial</label>
+              </div>
+              <div class="form-text">Alunos reprovados em uma disciplina avançam e continuam cursando-a na
+                série anterior. Libera, nas disciplinas deste curso, o campo "Também assistida por".</div>
+            </div>
           </div>
         </div>
       </div>

@@ -7,7 +7,7 @@
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📅</text></svg>">
     <link href="<?= $base ?>/assets/vendor/bootstrap/bootstrap.min.css" rel="stylesheet">
     <link href="<?= $base ?>/assets/vendor/bootstrap-icons/bootstrap-icons.css" rel="stylesheet">
-    <link href="<?= $base ?>/assets/css/app.css" rel="stylesheet">
+    <link href="<?= $base ?>/assets/css/app.css?v=<?= @filemtime(ROOT_PATH . '/assets/css/app.css') ?>" rel="stylesheet">
     <style>
         body { background:#0f172a; min-height:100vh; display:flex; align-items:center; justify-content:center; }
         .login-card { width:100%; max-width:420px; }

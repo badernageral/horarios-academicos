@@ -359,3 +359,11 @@ code {
   --bs-btn-disabled-bg: #6f42c1;
   --bs-btn-disabled-border-color: #6f42c1;
 }
+
+/* Linha clicável dos CRUDs (handler em app.js) */
+tr[data-href] { cursor: pointer; }
+
+/* Prévia dos turnos com aula na listagem de turmas (cores = .disp-sim/.disp-nao) */
+.mini-turnos { border-collapse: separate; border-spacing: 2px; font-size: .62rem; line-height: 1; }
+.mini-turnos th { color: #6c757d; font-weight: 600; padding: 0 2px; text-align: center; }
+.mini-turnos td { width: 16px; height: 12px; border: 1px solid; border-radius: 2px; padding: 0; }

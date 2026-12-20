@@ -40,7 +40,7 @@ $th = function(string $col, string $label, string $extra = '') use ($sort, $dir)
           <tr><td colspan="4" class="text-center text-muted py-4">Nenhuma sala cadastrada.</td></tr>
         <?php else: ?>
         <?php foreach ($salas as $s): ?>
-          <tr>
+          <tr data-href="<?= $base ?>/salas/<?= $s['id'] ?>/editar">
             <td class="text-muted small"><?= $s['id'] ?></td>
             <td class="fw-semibold"><?= htmlspecialchars($s['nome']) ?></td>
             <td class="text-center">

@@ -1,5 +1,7 @@
 <?php
 $pageTitle = 'Turmas';
+$diasAbrev = [1 => 'S', 2 => 'T', 3 => 'Q', 4 => 'Q', 5 => 'S'];
+$diasNome  = [1 => 'Segunda', 2 => 'Terça', 3 => 'Quarta', 4 => 'Quinta', 5 => 'Sexta'];
 $th = function(string $col, string $label, string $extra = '') use ($sort, $dir) {
     $nd   = ($sort === $col && $dir === 'asc') ? 'desc' : 'asc';
     $icon = $sort === $col
@@ -37,16 +39,17 @@ $th = function(string $col, string $label, string $extra = '') use ($sort, $dir)
             <th>#</th>
             <?= $th('curso_nome', 'Curso') ?>
             <?= $th('serie_periodo', 'Série/Período') ?>
+            <th class="text-center">Turnos com aula</th>
             <?= $th('ativo', 'Status', ' class="text-center"') ?>
             <th class="text-end">Ações</th>
           </tr>
         </thead>
         <tbody>
         <?php if (empty($turmas)): ?>
-          <tr><td colspan="6" class="text-center text-muted py-4">Nenhuma turma cadastrada.</td></tr>
+          <tr><td colspan="7" class="text-center text-muted py-4">Nenhuma turma cadastrada.</td></tr>
         <?php else: ?>
         <?php foreach ($turmas as $t): ?>
-          <tr>
+          <tr data-href="<?= $base ?>/turmas/<?= $t['id'] ?>/editar">
             <td class="text-muted small"><?= $t['id'] ?></td>
             <td>
               <span class="color-dot me-1" style="background:<?= htmlspecialchars($t['curso_cor'] ?? '#aaa') ?>;
@@ -54,6 +57,26 @@ $th = function(string $col, string $label, string $extra = '') use ($sort, $dir)
               <?= htmlspecialchars($t['curso_nome']) ?>
             </td>
             <td><?= htmlspecialchars($t['serie_periodo']) ?></td>
+            <td class="text-center">
+              <?php // Prévia da grade 3 turnos × 5 dias do formulário (só leitura).
+                    $lib = $liberados[(int)$t['id']] ?? []; ?>
+              <table class="mini-turnos mx-auto" aria-label="Turnos com aula">
+                <tr><th></th><?php foreach ($diasAbrev as $da): ?><th><?= $da ?></th><?php endforeach; ?></tr>
+                <?php foreach ($turnos as $chave => $turno): ?>
+                <tr>
+                  <th title="<?= htmlspecialchars($turno['nome'] . ' ' . $turno['inicio'] . '–' . $turno['fim']) ?>">
+                    <?= htmlspecialchars(substr($turno['nome'], 0, 1)) ?>
+                  </th>
+                  <?php foreach ($diasAbrev as $dia => $da):
+                    $est = (int)($lib[$dia][$chave] ?? 0);
+                    [$cls, $rot] = [1 => ['disp-sim', 'tem aula'], 2 => ['disp-talvez', 'evitar'], 0 => ['disp-nao', 'sem aula']][$est]; ?>
+                  <td class="<?= $cls ?>"
+                      title="<?= $diasNome[$dia] ?> / <?= htmlspecialchars($turno['nome']) ?>: <?= $rot ?>"></td>
+                  <?php endforeach; ?>
+                </tr>
+                <?php endforeach; ?>
+              </table>
+            </td>
             <td class="text-center">
               <span class="badge <?= $t['ativo'] ? 'bg-success' : 'bg-secondary' ?>">
                 <?= $t['ativo'] ? 'Ativa' : 'Inativa' ?>

@@ -134,10 +134,21 @@ $th = function(string $col, string $label, string $extra = '') use ($sort, $dir,
             $duracaoEncontro = (int)$d['qtd_aulas'] * (int)$d['duracao_aula_minutos'];
             $totalMin        = (int)$d['qtd_encontros_semanais'] * $duracaoEncontro;
             ?>
-            <tr>
+            <tr data-href="<?= $base ?>/disciplinas/<?= $d['id'] ?>/editar?voltar=<?= urlencode($voltarUrl) ?>">
               <td class="text-muted small"><?= $d['id'] ?></td>
               <td class="fw-semibold"><?= htmlspecialchars($d['sigla']) ?></td>
-              <td><?= htmlspecialchars($d['nome']) ?></td>
+              <td>
+                <?= htmlspecialchars($d['nome']) ?>
+                <?php if ((int)($d['posicao_dia'] ?? 0) === 1): ?>
+                <span class="badge text-bg-light border ms-1" title="Sempre a primeira aula do dia da turma">1ª aula do dia</span>
+                <?php elseif ((int)($d['posicao_dia'] ?? 0) === 2): ?>
+                <span class="badge text-bg-light border ms-1" title="Sempre a última aula do dia da turma">última aula do dia</span>
+                <?php endif; ?>
+                <?php if (!empty($turmasExtra[(int)$d['id']])): ?>
+                <span class="badge text-bg-light border ms-1" title="Também assistida por estas turmas: nenhuma aula delas coincide com esta">
+                  + <?= htmlspecialchars(implode(', ', $turmasExtra[(int)$d['id']])) ?></span>
+                <?php endif; ?>
+              </td>
               <td class="small">
                 <?php if (!empty($d['nda_nome'])): ?>
                   <?= htmlspecialchars($d['nda_nome']) ?>
