@@ -222,11 +222,25 @@ body.sem-lacunas .grade-cell.cell-lacuna {
     </button>
     <ul class="dropdown-menu">
       <li><h6 class="dropdown-header">Escopo</h6></li>
+      <?php // Na tabela única do professor não há turmas na página para escolher. ?>
+      <?php if (!empty($agendaProf)): ?>
+      <li>
+        <a class="dropdown-item" href="#" onclick="setTimeout(() => window.print(), 150); return false">
+          <i class="bi bi-printer me-2"></i>Imprimir este horário
+        </a>
+      </li>
+      <li>
+        <a class="dropdown-item" href="#" onclick="baixarPng('horario_professor'); return false">
+          <i class="bi bi-image me-2"></i>Baixar este horário em PNG
+        </a>
+      </li>
+      <?php else: ?>
       <li>
         <a class="dropdown-item" href="#" data-bs-toggle="modal" data-bs-target="#modalImprimir" data-escopo="turma">
           <i class="bi bi-grid-3x3-gap me-2"></i>Grade por turma
         </a>
       </li>
+      <?php endif; ?>
       <li>
         <a class="dropdown-item" href="#" data-bs-toggle="modal" data-bs-target="#modalImprimir" data-escopo="professor">
           <i class="bi bi-person-badge me-2"></i>Grade por professor
@@ -605,7 +619,15 @@ body.sem-lacunas .grade-cell.cell-lacuna {
 </div>
 <?php endif; ?>
 
-<?php if (empty($grade)): ?>
+<?php if (!empty($agendaProf)): ?>
+
+<div class="card border-0 shadow-sm">
+  <div class="card-body p-0 overflow-auto" id="area-grade">
+    <?php require VIEW_PATH . '/horarios/_grade_professor.php'; ?>
+  </div>
+</div>
+
+<?php elseif (empty($grade)): ?>
 <div class="alert alert-info">Nenhum horário encontrado para esta geração.</div>
 <?php else: ?>
 
@@ -813,12 +835,25 @@ function showToast(msg, type) {
   c.appendChild(d);
   setTimeout(() => d.remove(), 3500);
 }
+
+// PNG do que está na área da grade (turmas ou a tabela única do professor).
+function baixarPng(nome) {
+  return html2canvas(document.getElementById('area-grade'), {backgroundColor: '#ffffff', scale: 2})
+    .then(canvas => {
+      const a = document.createElement('a');
+      a.download = nome + '_<?= date('Y-m-d') ?>.png';
+      a.href = canvas.toDataURL('image/png');
+      a.click();
+    })
+    .catch(err => showToast('Não foi possível gerar o PNG: ' + err, 'danger'));
+}
 </script>
 
-<?php if (!$filtroAtivo): /* drag & drop desabilitado quando há filtro */ ?>
 <?php // Usado pela exportação em PNG: rasterizar no servidor exigiria imagick,
-     // que o PHP embutido do app desktop não tem. ?>
+     // que o PHP embutido do app desktop não tem.
+     // Fora do bloco abaixo: exportar vale também com filtro ativo. ?>
 <script src="<?= $base ?>/assets/vendor/html2canvas/html2canvas.min.js"></script>
+<?php if (!$filtroAtivo): /* drag & drop desabilitado quando há filtro */ ?>
 <script>
 (function () {
   let draggingEl    = null;
@@ -1416,15 +1451,7 @@ document.addEventListener('DOMContentLoaded', function () {
       fechar();
       modalEl.addEventListener('hidden.bs.modal', () => {
         retirarNaoSelecionados();
-        html2canvas(document.getElementById('area-grade'), {backgroundColor: '#ffffff', scale: 2})
-          .then(canvas => {
-            const a = document.createElement('a');
-            a.download = 'grade_por_turma_<?= date('Y-m-d') ?>.png';
-            a.href = canvas.toDataURL('image/png');
-            a.click();
-          })
-          .catch(err => showToast('Não foi possível gerar o PNG: ' + err, 'danger'))
-          .finally(devolverRetirados);
+        baixarPng('grade_por_turma').finally(devolverRetirados);
       }, {once: true});
       return;
     }

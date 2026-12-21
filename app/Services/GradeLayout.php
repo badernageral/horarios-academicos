@@ -94,6 +94,105 @@ class GradeLayout
         return $salas;
     }
 
+    /**
+     * Semana de UM professor numa tabela só, atravessando cursos.
+     *
+     * Reaproveita os blocos de montar() (um por tempo de aula, na malha de cada
+     * curso) e devolve posições em minutos: as malhas dos cursos não coincidem,
+     * então não há linhas comuns a todas as aulas.
+     *
+     * @param  array $horarios  Aulas do professor (Horario::porGeracao() filtrado)
+     * @param  array $grade     montar($horarios)
+     * @return array|null  ['nome','ini','fim','turmas'=>[id=>nome],'limbo',
+     *                      'dias'=>[dia=>[['ini','fim','h','faixa','faixas']]],
+     *                      'intervalos'=>[dia=>[['ini','fim']]]]
+     */
+    public static function montarPorProfessor(array $horarios, array $grade): ?array
+    {
+        if (!$horarios) return null;
+
+        $dias   = array_fill(1, 5, []);
+        $limbo  = $turmas = $naMalha = [];
+
+        foreach ($grade as $row) {
+            foreach ($row['grid'] as $dia => $celulas) {
+                foreach (array_filter($celulas) as $h) {
+                    $dias[$dia][] = ['ini' => $h['slot_ini'], 'fim' => $h['slot_fim'], 'h' => $h];
+                    $naMalha[$h['id']] = true;
+                }
+            }
+        }
+        foreach ($horarios as $h) {
+            $turmas[(int)$h['turma_id']] = $h['curso_nome'] . ' – ' . $h['turma_nome'];
+            $dia = (int)$h['dia_semana'];
+            if ($dia < 1) {
+                $limbo[] = $h;
+            } elseif ($dia <= 5 && !isset($naMalha[$h['id']])) {
+                // Hora fora da malha do curso (ex.: turno alterado depois da
+                // geração): entra inteira, para nenhuma aula sumir da semana.
+                $dias[$dia][] = [
+                    'ini' => TimeHelper::toMinutes($h['hora_inicio']),
+                    'fim' => TimeHelper::toMinutes($h['hora_fim']),
+                    'h'   => $h,
+                ];
+            }
+        }
+
+        // Aulas simultâneas (conflito) ficam lado a lado em vez de sobrepostas
+        foreach ($dias as &$blocos) {
+            usort($blocos, fn($a, $b) => $a['ini'] <=> $b['ini']);
+            $grupo = $fins = [];
+            $fechar = function () use (&$blocos, &$grupo, &$fins): void {
+                foreach ($grupo as $i) $blocos[$i]['faixas'] = count($fins);
+                $grupo = $fins = [];
+            };
+            foreach (array_keys($blocos) as $i) {
+                if ($fins && $blocos[$i]['ini'] >= max($fins)) $fechar();
+                $faixa = 0;
+                while (isset($fins[$faixa]) && $fins[$faixa] > $blocos[$i]['ini']) $faixa++;
+                $fins[$faixa]         = $blocos[$i]['fim'];
+                $blocos[$i]['faixa']  = $faixa;
+                $grupo[]              = $i;
+            }
+            $fechar();
+            unset($fechar);
+        }
+        unset($blocos);
+
+        // Eixo: só o trecho usado na semana, em horas cheias
+        $todos = array_merge(...array_values($dias));
+        $ini   = $todos ? intdiv(min(array_column($todos, 'ini')), 60) * 60 : 0;
+        $fim   = $todos ? (int)ceil(max(array_column($todos, 'fim')) / 60) * 60 : 0;
+
+        // Intervalos: só os que DIVIDEM uma disciplina (ela termina quando o
+        // intervalo começa e continua quando ele acaba), no dia em que isso ocorre.
+        $porCurso   = self::intervalosPorCurso();
+        $intervalos = array_fill(1, 5, []);
+        foreach ($dias as $dia => $blocos) {
+            foreach ($blocos as $a) {
+                foreach ($porCurso[$a['h']['curso_id']] ?? [] as $iv) {
+                    if ($a['fim'] !== $iv['inicio']) continue;
+                    foreach ($blocos as $b) {
+                        if ($b['ini'] === $iv['fim'] && $b['h']['disciplina_id'] === $a['h']['disciplina_id']) {
+                            $intervalos[$dia][] = ['ini' => $iv['inicio'], 'fim' => $iv['fim']];
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        return [
+            'nome'   => $horarios[0]['professor_nome'],
+            'ini'    => $ini,
+            'fim'    => $fim,
+            'turmas' => $turmas,
+            'dias'   => $dias,
+            'intervalos' => $intervalos,
+            'limbo'  => $limbo,
+        ];
+    }
+
     public static function montar(array $todosHorarios): array
     {
         $intervalos = self::intervalosPorCurso();

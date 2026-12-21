@@ -196,6 +196,12 @@ Filosofia definida pelo usuário (jun/2026):
   `@page`) e o cabeçalho repetido cai numa 2ª página que parece vazia) e "todos por professor"
   (`/horarios/geracao/{id}/imprimir/professores`), verificador de conflitos para aluno
   multi-período (`POST .../conflitos`, nomes 1/linha).
+- **Filtro de professor na grade = tabela única** (decisão do usuário): com `professor_id`, a tela
+  não agrupa por curso/turma; mostra a semana inteira dele (`GradeLayout::montarPorProfessor()` +
+  `_grade_professor.php`). Posição proporcional ao relógio (`--pm` = px por minuto), porque as
+  malhas dos cursos não coincidem (45/60 min, intervalos diferentes). A faixa do bloco traz
+  curso – turma. Os outros filtros seguem por turma. Intervalo só
+  aparece onde divide uma disciplina, e só na coluna daquele dia (decisão do usuário).
 - `FeasibilityChecker::verificar(semestreId)` roda em `/horarios` e na tela de atribuição:
   encontro maior que os slots do dia, demanda semanal > capacidade da turma, professor sem
   disponibilidade.

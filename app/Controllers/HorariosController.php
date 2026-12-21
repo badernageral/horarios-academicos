@@ -453,6 +453,12 @@ class HorariosController extends BaseController
         // Malha visual da grade (mesma estrutura usada pela exportação em PDF)
         $grade = \App\Services\GradeLayout::montar($todosHorarios);
 
+        // Com professor filtrado, a semana dele sai numa tabela só, sem separar
+        // por curso/turma.
+        $agendaProf = $profFiltro
+            ? \App\Services\GradeLayout::montarPorProfessor($todosHorarios, $grade)
+            : null;
+
         // Disciplinas que mudaram de turma DEPOIS desta geração: a grade abaixo
         // está desatualizada. Só avisamos — regerar é ação explícita do usuário.
         $desatualizadas = FeasibilityChecker::gradesDesatualizadas($geracaoId);
@@ -503,7 +509,7 @@ class HorariosController extends BaseController
         }
 
         $this->render('horarios/grade', compact(
-            'grade', 'geracao', 'geracaoId', 'semestreId',
+            'grade', 'agendaProf', 'geracao', 'geracaoId', 'semestreId',
             'cursoFiltro', 'turmaFiltro', 'profFiltro', 'salaFiltro', 'filtroAtivo',
             'cursosFiltro', 'turmasFiltro', 'professoresFiltro', 'salasFiltro',
             'qualidade', 'desatualizadas', 'ocupacaoProf', 'turnosMin', 'turmaLiberado', 'dispProfessor', 'anotacoesTurma'
