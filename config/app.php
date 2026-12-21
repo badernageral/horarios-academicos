@@ -2,7 +2,7 @@
 
 return [
     'name'     => 'Horários Acadêmicos',
-    'version'  => '1.3.0',
+    'version'  => '1.3.1',
     'debug'    => getenv('APP_DEBUG') === 'true' || true,
     'timezone' => 'America/Sao_Paulo',
     'locale'   => 'pt_BR',
